@@ -1,3 +1,5 @@
+mod sentences;
+
 use crate::{prepare::Dictionary, quality};
 use anyhow::{Context, Result, ensure};
 use ptts::{
@@ -317,6 +319,12 @@ pub enum Message<'a> {
     Status(&'a str),
     Language(&'a str),
     Phrase(Cursor),
+    Highlight(Cursor, Highlight),
+}
+
+pub struct Highlight {
+    pub text: Arc<str>,
+    pub range: std::ops::Range<usize>,
 }
 
 /// Coordinates in the original document, not offsets into expanded speech.
@@ -324,6 +332,7 @@ pub enum Message<'a> {
 pub struct Cursor {
     pub paragraph: usize,
     passage: usize,
+    sentence: usize,
     phrase: usize,
 }
 
@@ -354,6 +363,78 @@ impl Cursor {
 
 pub fn paragraphs(text: &str) -> impl Iterator<Item = &str> {
     text.split("\n\n").filter(|s| !s.trim().is_empty())
+}
+
+// Desktop and index use the same sentence start coordinates. Exports and
+// standalone synthesis still give Phonon a whole window of context.
+fn lines(text: &str, tracked: bool) -> impl Iterator<Item = &str> {
+    let mut sentences = sentences::sentences(text);
+    let mut window = Some(text);
+    std::iter::from_fn(move || {
+        if tracked {
+            sentences.next()
+        } else {
+            window.take()
+        }
+    })
+}
+
+#[derive(Default)]
+pub struct Transcript {
+    text: String,
+    rows: Vec<(Cursor, usize)>,
+}
+
+impl Transcript {
+    // Index off the UI thread. Tokenization, normalization and model inference
+    // stay lazy, even when the user scrolls to the end of a large document.
+    pub fn new(text: &str, dictionary: &Dictionary, stopped: impl Fn() -> bool) -> Self {
+        let mut script = Self::default();
+        let mut cleaner = dictionary.stream();
+        for (paragraph, block) in paragraphs(text).enumerate() {
+            for (passage, window) in passages(block).enumerate() {
+                if stopped() {
+                    return Self::default();
+                }
+                let clean = cleaner.prepare(window);
+                for (sentence, line) in sentences::sentences(&clean).enumerate() {
+                    if line.contains(char::is_alphanumeric) {
+                        let cursor = Cursor {
+                            paragraph,
+                            passage,
+                            sentence,
+                            phrase: 0,
+                        };
+                        script.text.push_str(line);
+                        script.rows.push((cursor, script.text.len()));
+                    }
+                }
+            }
+        }
+        script
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn row(&self, index: usize) -> Option<(Cursor, &str)> {
+        let &(cursor, end) = self.rows.get(index)?;
+        let start = if index == 0 {
+            0
+        } else {
+            self.rows[index - 1].1
+        };
+        Some((cursor, &self.text[start..end]))
+    }
+
+    pub fn index(&self, cursor: Cursor) -> usize {
+        let line = Cursor {
+            phrase: 0,
+            ..cursor
+        };
+        self.rows.partition_point(|(start, _)| *start < line)
+    }
 }
 
 fn build(
@@ -580,78 +661,98 @@ impl Engine {
                     progress(Message::Language(notice));
                     previous_notice = notice;
                 }
-                let normalized = Normalize::for_lang(lang).apply(&clean);
-                let mut remaining = normalized.trim();
-                let mut phrase = 0;
-                while !remaining.is_empty() {
-                    check(&cancelled)?;
-                    let (part, rest) = quality::segment(remaining, PHONON_TOKENS, |s| {
-                        Ok(current.tokenize(&prepare_text_prompt(s).0)?.len())
-                    })?;
-                    remaining = rest.trim_start();
-                    if !part.contains(char::is_alphanumeric) {
+                for (sentence, line) in lines(&clean, tracking).enumerate() {
+                    if (p, w, sentence) < (start.paragraph, start.passage, start.sentence) {
                         continue;
                     }
-                    let cursor = Cursor {
-                        paragraph: p,
-                        passage: w,
-                        phrase,
-                    };
-                    phrase += 1;
-                    if cursor < start {
-                        continue;
-                    }
-                    let rate = current.sample_rate();
-                    if pause {
-                        audio(rate, &vec![0.; rate as usize * 15 / 100])?;
-                        pause = false;
-                    }
-                    progress(Message::Phrase(cursor));
-                    if tracking {
-                        let key = Sha256::new()
-                            .chain_update(model.id)
-                            .chain_update(&voice)
-                            .chain_update([lang as u8])
-                            .chain_update(part)
-                            .finalize()
-                            .into();
-                        if let Some(record) = self
-                            .replay
-                            .phrases
-                            .iter()
-                            .find(|r| r.cursor == cursor && r.key == key)
-                        {
-                            for block in &record.blocks {
-                                check(&cancelled)?;
-                                audio(rate, block)?;
+                    let normalized = Normalize::for_lang(lang).apply(line);
+                    let normalized = normalized.trim();
+                    let mut shared = None;
+                    let mut remaining = normalized;
+                    let mut phrase = 0;
+                    while !remaining.is_empty() {
+                        check(&cancelled)?;
+                        let offset = normalized.len() - remaining.len();
+                        let (part, rest) = quality::segment(remaining, PHONON_TOKENS, |s| {
+                            Ok(current.tokenize(&prepare_text_prompt(s).0)?.len())
+                        })?;
+                        remaining = rest.trim_start();
+                        if !part.contains(char::is_alphanumeric) {
+                            continue;
+                        }
+                        let cursor = Cursor {
+                            paragraph: p,
+                            passage: w,
+                            sentence,
+                            phrase,
+                        };
+                        phrase += 1;
+                        if cursor < start {
+                            continue;
+                        }
+                        let rate = current.sample_rate();
+                        if pause {
+                            audio(rate, &vec![0.; rate as usize * 15 / 100])?;
+                            pause = false;
+                        }
+                        if tracking && part.len() != normalized.len() {
+                            progress(Message::Highlight(
+                                cursor,
+                                Highlight {
+                                    text: shared
+                                        .get_or_insert_with(|| Arc::<str>::from(normalized))
+                                        .clone(),
+                                    range: offset..offset + part.len(),
+                                },
+                            ));
+                        }
+                        progress(Message::Phrase(cursor));
+                        if tracking {
+                            let key = Sha256::new()
+                                .chain_update(model.id)
+                                .chain_update(&voice)
+                                .chain_update([lang as u8])
+                                .chain_update(part)
+                                .finalize()
+                                .into();
+                            if let Some(record) = self
+                                .replay
+                                .phrases
+                                .iter()
+                                .find(|r| r.cursor == cursor && r.key == key)
+                            {
+                                for block in &record.blocks {
+                                    check(&cancelled)?;
+                                    audio(rate, block)?;
+                                }
+                            } else {
+                                let mut record = Recorded {
+                                    cursor,
+                                    key,
+                                    blocks: Vec::new(),
+                                    len: 0,
+                                };
+                                speak_part(
+                                    &self.workers,
+                                    current,
+                                    part,
+                                    &mut |rate, pcm| {
+                                        audio(rate, pcm)?;
+                                        record.len += pcm.len();
+                                        if record.len <= Replay::LIMIT {
+                                            record.blocks.push(pcm.to_vec());
+                                        }
+                                        Ok(())
+                                    },
+                                    &cancelled,
+                                )?;
+                                self.replay.insert(record);
                             }
                         } else {
-                            let mut record = Recorded {
-                                cursor,
-                                key,
-                                blocks: Vec::new(),
-                                len: 0,
-                            };
-                            speak_part(
-                                &self.workers,
-                                current,
-                                part,
-                                &mut |rate, pcm| {
-                                    audio(rate, pcm)?;
-                                    record.len += pcm.len();
-                                    if record.len <= Replay::LIMIT {
-                                        record.blocks.push(pcm.to_vec());
-                                    }
-                                    Ok(())
-                                },
-                                &cancelled,
-                            )?;
-                            self.replay.insert(record);
+                            speak_part(&self.workers, current, part, &mut audio, &cancelled)?;
                         }
-                    } else {
-                        speak_part(&self.workers, current, part, &mut audio, &cancelled)?;
+                        spoken = true;
                     }
-                    spoken = true;
                 }
             }
         }
@@ -688,6 +789,23 @@ fn speak_part(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_matches_cleaned_windows_and_every_phrase_of_a_sentence() {
+        let input = format!("# Hello! Café.\n\n{}\n\nDone?", "Read this. ".repeat(200));
+        let dict = Dictionary::default();
+        let script = Transcript::new(&input, &dict, || false);
+        assert_eq!(script.len(), 203);
+        assert_eq!(script.row(0).unwrap().1, "Hello!");
+        assert_eq!(script.row(1).unwrap().1, "Café.");
+        assert_eq!(script.row(202), Some((Cursor::at_paragraph(2), "Done?")));
+        assert!(script.row(201).unwrap().0.passage > 0);
+        for i in 0..script.len() {
+            let (start, _) = script.row(i).unwrap();
+            assert_eq!(script.index(Cursor { phrase: 3, ..start }), i);
+        }
+        assert_eq!(Transcript::new(&input, &dict, || true).len(), 0);
+    }
 
     #[test]
     fn replay_bounds_samples_and_phrase_count_without_keeping_partial_audio() {

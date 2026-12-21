@@ -171,6 +171,7 @@ impl State {
         let text = match capture {
             Some(Action::Selection)
                 if self.window_focused
+                    && !self.read_along()
                     && !self.voices
                     && !self.settings
                     && self.editor.focused
@@ -260,6 +261,12 @@ impl State {
     }
     fn progress(&mut self, event: Event) {
         match event {
+            Event::Highlight(cursor, range) => {
+                if let Some(book) = &mut self.book {
+                    book.highlights.insert(cursor, range);
+                }
+                return;
+            }
             Event::Phrase {
                 seconds,
                 cursor,
@@ -464,6 +471,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(',') => s.settings = !s.settings,
         Key::Text(ref text)
             if reader
+                && !s.read_along()
                 && s.editor.text.is_empty()
                 && !s.editor.focused
                 && !ev.is_command_chord()
@@ -473,7 +481,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.reset_message();
             tx.focus("text", false);
         }
-        Key::Command('o') if reader => s.import(tx),
+        Key::Command('l') if reader && s.reading().is_some() => s.toggle_read_along(),
+        Key::Command('o') if reader && !s.read_along() => s.import(tx),
         Key::Command('s') if reader && s.phase == Phase::Idle => s.export(tx),
         Key::Command('j') if s.book.is_some() => s.navigate(Move::Back),
         Key::Command('[') if s.book.is_some() => s.navigate(Move::Previous),

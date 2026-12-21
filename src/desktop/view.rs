@@ -1,5 +1,6 @@
 mod art;
 mod panels;
+mod transcript;
 
 use super::*;
 use art::*;
@@ -290,6 +291,9 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
     } else {
         top = top.child(p.command("clear", "Clear", &CROSS, |s, _| s.clear_text()));
     }
+    if s.reading().is_some() {
+        top = top.child(transcript::toggle(p, false));
+    }
     top = top.child(spacer());
     if count > 0 {
         let estimate = (count as f64 * 60. / (185. * s.prefs.speed as f64 / 100.)).ceil();
@@ -321,12 +325,18 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
         )
         .w_full()
         .grow(1.)
-        .min_h(0.)
         .padding(if compact { 14. } else { 22. })
         .return_inserts_newline(true)
         .on_edit(|s: &mut State| &mut s.editor)
         .on_submit(|s: &mut State, _| s.play());
-    let mut body = col().grow(1.).min_h(0.).w_full().child(input);
+    let viewport = col()
+        .key("draft-viewport")
+        .grow(1.)
+        .min_h(0.)
+        .w_full()
+        .scroll(Default::default())
+        .child(input);
+    let mut body = col().grow(1.).min_h(0.).w_full().child(viewport);
     if s.dropping {
         let mut hint = col()
             .absolute(0., 0.)
@@ -715,6 +725,8 @@ pub(super) fn reader(s: &State, cx: &mut Cx<State>) -> El {
         content = content.child(panels::settings(s, p, compact));
     } else if s.voices {
         content = content.child(panels::voices(s, p, compact));
+    } else if let Some(book) = s.reading().filter(|book| book.visible) {
+        content = content.child(transcript::panel(s, book, p));
     } else {
         content = content.child(editor(s, p, compact));
     }
@@ -729,7 +741,7 @@ pub(super) fn reader(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .fill(p.base)
         .child(content);
-    if !s.settings && !s.voices && s.editor.text.is_empty() {
+    if !s.settings && !s.voices && !s.read_along() && s.editor.text.is_empty() {
         window.on_paste(State::insert_paste)
     } else {
         window

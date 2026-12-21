@@ -72,6 +72,7 @@ pub struct Request {
 }
 
 pub enum Event {
+    Highlight(Cursor, crate::engine::Highlight),
     Status(String),
     Language(String),
     Audio {
@@ -416,6 +417,9 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
         |message| match message {
             crate::engine::Message::Status(s) => emit(Event::Status(s.into())),
             crate::engine::Message::Language(s) => emit(Event::Language(s.into())),
+            crate::engine::Message::Highlight(cursor, range) => {
+                emit(Event::Highlight(cursor, range))
+            }
             crate::engine::Message::Phrase(cursor) => {
                 if req.control.dictionary.get().is_some() {
                     marker.set(Some(cursor));

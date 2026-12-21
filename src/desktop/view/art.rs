@@ -12,6 +12,8 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    DRAFT: "M14 6l4 4M4 20l5-1L21 7l-4-4L5 15z",
+    FOLLOW: "M12 2v4m0 12v4M2 12h4m12 0h4M4 12a8 8 0 1 1 16 0a8 8 0 1 1-16 0M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
     PREVIOUS: "M5 5v14M19 5L9 12l10 7z",
     NEXT: "M19 5v14M5 5l10 7-10 7z",
     REWIND: "M3 4v6h6M3.5 10a9 9 0 1 1 2.5 9",

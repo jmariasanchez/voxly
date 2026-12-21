@@ -5,6 +5,7 @@ use crate::{
     prepare::Dictionary,
 };
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, atomic::Ordering},
 };
@@ -17,6 +18,10 @@ struct Marker {
 }
 
 pub(super) struct Book {
+    pub script: engine::Transcript,
+    pub visible: bool,
+    pub follow: bool,
+    pub highlights: BTreeMap<Cursor, engine::Highlight>,
     text: String,
     model: usize,
     voice: usize,
@@ -32,6 +37,7 @@ pub(super) struct Book {
 
 #[derive(Clone, Copy)]
 pub(super) enum Move {
+    Sentence(usize),
     Previous,
     Next,
     Back,
@@ -42,6 +48,10 @@ impl Book {
     pub fn new(req: &Request, local: Option<PathBuf>, dictionary: Arc<Dictionary>) -> Self {
         let text = req.text.trim().replace("\r\n", "\n");
         Self {
+            script: engine::Transcript::new(&text, &dictionary, || req.control.stopped()),
+            visible: false,
+            follow: true,
+            highlights: BTreeMap::new(),
             paragraphs: engine::paragraphs(&text).count(),
             text,
             model: req.model,
@@ -76,23 +86,32 @@ impl Book {
     }
 
     pub fn paragraph(&self, time: f64) -> usize {
-        self.markers[self.index(time)].cursor.paragraph
+        self.cursor(time).paragraph
+    }
+
+    pub fn cursor(&self, time: f64) -> Cursor {
+        self.markers[self.index(time)].cursor
+    }
+
+    pub fn current_line(&self, time: f64) -> usize {
+        self.script
+            .index(self.cursor(time))
+            .min(self.script.len().saturating_sub(1))
     }
 
     fn seek(&mut self, action: Move, time: f64, speed: u16) -> Option<(Seek, u16)> {
         let mut seek = Seek::default();
         match action {
-            Move::Previous | Move::Next => {
+            Move::Previous | Move::Next | Move::Sentence(_) => {
                 let paragraph = self.paragraph(time);
-                let target = if matches!(action, Move::Next) {
-                    if paragraph + 1 >= self.paragraphs {
-                        return None;
+                seek.cursor = match action {
+                    Move::Sentence(i) => self.script.row(i)?.0,
+                    Move::Previous => Cursor::at_paragraph(paragraph.saturating_sub(1)),
+                    Move::Next if paragraph + 1 < self.paragraphs => {
+                        Cursor::at_paragraph(paragraph + 1)
                     }
-                    paragraph + 1
-                } else {
-                    paragraph.saturating_sub(1)
+                    _ => return None,
                 };
-                seek.cursor = Cursor::at_paragraph(target);
                 // Unheard paragraphs have no measured duration. Start a new
                 // clock instead of inventing a timestamp for skipped audio.
                 self.base = 0.;
@@ -123,6 +142,50 @@ impl Book {
 }
 
 impl State {
+    pub(super) fn reading(&self) -> Option<&Book> {
+        self.book
+            .as_ref()
+            .filter(|book| self.active.is_some() && book.script.len() > 0)
+    }
+
+    pub(super) fn read_along(&self) -> bool {
+        self.reading().is_some_and(|book| book.visible)
+    }
+
+    pub(super) fn toggle_read_along(&mut self) {
+        if let Some(book) = self.book.as_mut() {
+            book.visible = !book.visible;
+            book.follow = true;
+        }
+    }
+
+    pub(super) fn reveal_phrase(&self, tx: &mut rune::Tx) {
+        if let Some(book) = self.reading()
+            && book.visible
+            && book.follow
+            && !self.voices
+            && !self.settings
+        {
+            let row = format!("sentence-{}", book.current_line(self.elapsed));
+            tx.scroll_center_highlight_in("transcript", row, "spoken");
+        }
+    }
+
+    pub(super) fn advance(&mut self, event: super::Event, tx: &mut rune::Tx) {
+        let previous = self.book.as_ref().map(|b| b.cursor(self.elapsed));
+        let starting = self.phase == Phase::Preparing;
+        let audio = matches!(event, super::Event::Audio { .. });
+        self.progress(event);
+        if audio && let Some(book) = &mut self.book {
+            let current = book.cursor(self.elapsed);
+            if starting || Some(current) != previous {
+                // Keep only current and queued ranges, never an entire normalized book.
+                book.highlights.retain(|cursor, _| *cursor >= current);
+                self.reveal_phrase(tx);
+            }
+        }
+    }
+
     pub(super) fn navigate(&mut self, action: Move) {
         let paused = self.phase == Phase::Paused
             || (self.phase == Phase::Preparing
@@ -133,6 +196,8 @@ impl State {
         let Some((mut seek, speed)) = book.seek(action, self.elapsed, self.prefs.speed) else {
             return;
         };
+        book.follow = true;
+        book.highlights.clear();
         seek.paused = paused;
         let mut control = Control::default();
         control.seek = seek;
@@ -257,6 +322,58 @@ mod tests {
         );
         s.finish(Ok(5.));
         assert!(s.book.is_none());
+    }
+
+    #[test]
+    fn read_along_seeks_within_a_paragraph_without_replacing_the_draft() {
+        let (mut s, jobs) = reading();
+        let book = s.book.as_mut().unwrap();
+        book.text = "One. Two. Three. ".repeat(100);
+        book.script = engine::Transcript::new(&book.text, &book.dictionary, || false);
+        let target = book.script.row(1).unwrap().0;
+        let last = book.script.row(299).unwrap().0;
+        s.phase = Phase::Paused;
+        let mut ui = rune::Runtime::new(s, view::reader, (600., 530.), rune::Env::new(false, 2.));
+        ui.frame(0.);
+        assert!(ui.find("transcript").is_none());
+        ui.click("read-along");
+        assert!(ui.find("text").is_none());
+        ui.click("sentence-1");
+        let job = jobs.try_recv().unwrap();
+        assert_eq!(job.request.control.seek.cursor, target);
+        assert!(job.request.control.seek.paused && job.capture.is_none());
+        ui.click("follow");
+        ui.update(move |s, tx| {
+            s.advance(
+                Event::Phrase {
+                    seconds: 5.,
+                    cursor: last,
+                    speed: 100,
+                },
+                tx,
+            );
+            assert_eq!(s.reading().unwrap().current_line(4.99), 1);
+            s.advance(
+                Event::Audio {
+                    seconds: 5.,
+                    level: 0.,
+                },
+                tx,
+            );
+        });
+        ui.frame(0.016);
+        assert_eq!(
+            ui.state.reading().unwrap().current_line(ui.state.elapsed),
+            299
+        );
+        assert!(ui.find("sentence-299").is_none());
+        ui.click("follow");
+        ui.settle_all();
+        ui.frame(0.016);
+        assert!(ui.find("sentence-299").is_some());
+        ui.click("read-along");
+        assert_eq!(ui.state.editor.text, "Private draft");
+        assert!(ui.find("text").is_some());
     }
 
     #[test]

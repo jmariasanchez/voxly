@@ -47,11 +47,13 @@ pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
                 if track && !token.stopped() && request.text.len() <= audio::MAX_BYTES {
                     let dictionary = Arc::new(crate::prepare::Dictionary::load()?);
                     let _ = token.dictionary.set(dictionary.clone());
-                    let book = super::Book::new(&request, local.clone(), dictionary);
+                    let mut book = super::Book::new(&request, local.clone(), dictionary);
                     replay = Some(book.replay.clone());
                     let token = token.clone();
                     app.update(move |s, _| {
                         if s.current(&token) {
+                            // Captures from other apps are private until explicitly revealed.
+                            book.visible = s.source == "Reader";
                             s.book = Some(book);
                         }
                     });
@@ -64,9 +66,9 @@ pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
                 }
                 let result = audio::run(&mut engine, &request, |event| {
                     let token = token.clone();
-                    app.update(move |s, _| {
+                    app.update(move |s, tx| {
                         if s.current(&token) {
-                            s.progress(event);
+                            s.advance(event, tx);
                         }
                     });
                 });

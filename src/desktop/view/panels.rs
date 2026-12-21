@@ -269,6 +269,7 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
         .child(command("Previous / next paragraph", "[ / ]"))
         .child(binding("Stop playback", keycap(p, "Esc")));
     let files = column()
+        .child(command("Read along / draft", "L"))
         .child(command("Open text", "O"))
         .child(command("Export WAV", "S"))
         .child(command("Settings", ","))
