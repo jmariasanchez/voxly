@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod interaction_tests;
 mod preferences;
+mod reading;
 mod tray;
 mod view;
 mod worker;
@@ -13,6 +14,7 @@ use crate::{
 };
 use anyhow::Result;
 use preferences::{Appearance, Preferences};
+use reading::{Book, Move};
 use rune::{
     App, AppHandle, AppSpec, FileDialogOptions, Key, KeyEvent, OverlayHandle, OverlaySpec,
     ScreenEdge, TextEdit, Tx,
@@ -37,6 +39,7 @@ enum Phase {
 }
 
 struct Hud {
+    navigable: bool,
     app: AppHandle<State>,
     phase: Phase,
     seconds: f64,
@@ -47,6 +50,7 @@ struct Hud {
 
 #[derive(Default)]
 pub struct State {
+    book: Option<Book>,
     editor: TextEdit,
     window_focused: bool,
     prefs: Preferences,
@@ -77,13 +81,16 @@ impl State {
     fn reset_message(&mut self) {
         self.cleared = false;
         self.error = false;
-        if self.phase == Phase::Idle {
+        if self.phase == Phase::Idle && self.book.is_none() {
             self.status.clear();
             self.language.clear();
             self.elapsed = 0.;
         }
     }
     fn clear_text(&mut self) {
+        if self.source == "Reader" {
+            self.forget();
+        }
         self.editor.set_selection(0, self.editor.text.len());
         self.editor.insert("");
         self.reset_message();
@@ -144,7 +151,9 @@ impl State {
         let (phase, seconds, levels) = (self.phase, self.elapsed, self.levels);
         let appearance = self.prefs.appearance;
         let status = self.status.clone();
+        let navigable = self.book.is_some();
         hud.update(move |h, _| {
+            h.navigable = navigable;
             h.phase = phase;
             h.seconds = seconds;
             h.levels = levels;
@@ -153,7 +162,7 @@ impl State {
         });
     }
     fn start(&mut self, mut capture: Option<Action>, output: Option<PathBuf>) {
-        self.source = match capture {
+        let source = match capture {
             Some(Action::Selection) => "Selection",
             Some(Action::Clipboard) => "Clipboard",
             _ if output.is_some() => "WAV export",
@@ -176,6 +185,7 @@ impl State {
         if capture.is_none() && text.trim().is_empty() {
             return self.problem("Type something or paste text into the reader first.".into());
         }
+        self.source = source;
         self.dispatch(text, capture, output, None);
     }
     fn preview_voice(&mut self, model: usize, voice: usize) {
@@ -201,18 +211,12 @@ impl State {
         preview: Option<(usize, usize)>,
     ) {
         self.stop();
+        self.book = None;
         self.preview = preview;
         let (model, voice) = preview.unwrap_or((self.prefs.model, self.prefs.voice));
         self.playing_model = model;
         self.elapsed = 0.;
-        self.levels.fill(0.);
-        self.error = false;
-        self.language.clear();
-        self.status = "Preparing speech".into();
-        self.phase = Phase::Preparing;
-        self.export = output.is_some();
         let control = Arc::new(Control::default());
-        self.active = Some(control.clone());
         let request = Request {
             text,
             output,
@@ -222,10 +226,22 @@ impl State {
             speed: self.prefs.speed,
         };
         let job = worker::Job {
+            track: preview.is_none() && request.output.is_none(),
+            replay: None,
             request,
             capture,
             local: self.prefs.local.clone(),
         };
+        self.enqueue(job);
+    }
+    fn enqueue(&mut self, job: worker::Job) {
+        self.levels.fill(0.);
+        self.error = false;
+        self.language.clear();
+        self.status = "Preparing speech".into();
+        self.phase = Phase::Preparing;
+        self.export = job.request.output.is_some();
+        self.active = Some(job.request.control.clone());
         if self
             .sender
             .as_ref()
@@ -244,10 +260,26 @@ impl State {
     }
     fn progress(&mut self, event: Event) {
         match event {
+            Event::Phrase {
+                seconds,
+                cursor,
+                speed,
+            } => {
+                if let Some(book) = &mut self.book {
+                    book.mark(cursor, seconds, speed);
+                }
+                return;
+            }
             Event::Status(message) => self.status = message,
             Event::Language(message) => self.language = message,
             Event::Audio { seconds, level } => {
-                self.elapsed = seconds;
+                self.elapsed = seconds + self.book.as_ref().map_or(0., |b| b.base);
+                if self.phase == Phase::Preparing
+                    && self.active.as_ref().is_some_and(|c| c.seek.paused)
+                {
+                    self.phase = Phase::Paused;
+                    self.status = "Paused".into();
+                }
                 if self.playing_model == 0 {
                     self.cached = true;
                 }
@@ -277,10 +309,13 @@ impl State {
         self.update_hud();
         match result {
             Ok(seconds) => {
-                self.elapsed = seconds;
+                self.elapsed = seconds + self.book.take().map_or(0., |b| b.base);
                 self.status = if self.export { "WAV saved" } else { "Finished" }.into();
             }
-            Err(e) => self.problem(format!("{e:#}")),
+            Err(e) => {
+                self.status = "Interrupted".into();
+                self.problem(format!("{e:#}"));
+            }
         }
     }
     fn stop(&mut self) {
@@ -296,6 +331,9 @@ impl State {
         match action {
             Action::Selection | Action::Clipboard => self.start(Some(action), None),
             Action::Stop => self.stop(),
+            Action::Toggle if self.active.is_none() && self.book.is_some() => {
+                self.navigate(Move::Resume)
+            }
             Action::Toggle => {
                 if let Some(paused) = self.active.as_ref().and_then(|c| c.toggle()) {
                     self.phase = if paused {
@@ -404,6 +442,13 @@ impl State {
     }
     fn change_speed(&mut self, delta: i16) {
         self.prefs.speed = (self.prefs.speed as i16 + delta).clamp(50, 250) as u16;
+        if let Some(control) = &self.active
+            && self.book.is_some()
+        {
+            control
+                .speed
+                .store(self.prefs.speed, std::sync::atomic::Ordering::Relaxed);
+        }
         self.save();
     }
     fn voice(&self) -> &'static str {
@@ -430,6 +475,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Command('o') if reader => s.import(tx),
         Key::Command('s') if reader && s.phase == Phase::Idle => s.export(tx),
+        Key::Command('j') if s.book.is_some() => s.navigate(Move::Back),
+        Key::Command('[') if s.book.is_some() => s.navigate(Move::Previous),
+        Key::Command(']') if s.book.is_some() => s.navigate(Move::Next),
         Key::Enter if ev.mods.cmd && reader => s.play(),
         Key::Escape if s.settings => s.settings = false,
         Key::Escape if s.preview.is_some() => s.stop(),
@@ -479,6 +527,7 @@ pub fn run() -> Result<()> {
             .margin(48.)
             .interactive(true),
         Hud {
+            navigable: false,
             app: handle.clone(),
             phase: Phase::Idle,
             seconds: 0.,

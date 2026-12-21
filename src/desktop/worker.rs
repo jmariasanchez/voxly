@@ -7,7 +7,10 @@ use crate::{
 use rune::AppHandle;
 use std::{
     path::PathBuf,
-    sync::mpsc::{self, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Sender},
+    },
     thread,
 };
 
@@ -15,6 +18,8 @@ pub(super) struct Job {
     pub request: Request,
     pub capture: Option<Action>,
     pub local: Option<PathBuf>,
+    pub track: bool,
+    pub replay: Option<Arc<Mutex<crate::engine::Replay>>>,
 }
 
 pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
@@ -25,6 +30,8 @@ pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
             mut request,
             capture,
             local,
+            track,
+            mut replay,
         } in receive
         {
             let token = request.control.clone();
@@ -37,15 +44,36 @@ pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
                     Some(Action::Clipboard) => request.text = platform::clipboard()?,
                     _ => (),
                 }
+                if track && !token.stopped() && request.text.len() <= audio::MAX_BYTES {
+                    let dictionary = Arc::new(crate::prepare::Dictionary::load()?);
+                    let _ = token.dictionary.set(dictionary.clone());
+                    let book = super::Book::new(&request, local.clone(), dictionary);
+                    replay = Some(book.replay.clone());
+                    let token = token.clone();
+                    app.update(move |s, _| {
+                        if s.current(&token) {
+                            s.book = Some(book);
+                        }
+                    });
+                }
                 engine.set_local(local);
-                audio::run(&mut engine, &request, |event| {
+                // Only this serial worker takes the cache. Forgetting a reading
+                // simply drops the UI's handle, even if cancellation is in flight.
+                if let Some(cache) = &replay {
+                    engine.replay = std::mem::take(&mut *cache.lock().unwrap());
+                }
+                let result = audio::run(&mut engine, &request, |event| {
                     let token = token.clone();
                     app.update(move |s, _| {
                         if s.current(&token) {
                             s.progress(event);
                         }
                     });
-                })
+                });
+                if let Some(cache) = replay {
+                    *cache.lock().unwrap() = std::mem::take(&mut engine.replay);
+                }
+                result
             })();
             app.update(move |s, _| {
                 if s.current(&token) {

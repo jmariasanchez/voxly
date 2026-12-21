@@ -237,7 +237,7 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
     let binding = |name: &str, keys: El| {
         row()
             .w_full()
-            .h(26.)
+            .h(if compact { 24. } else { 26. })
             .center_y()
             .child(label(name, 13., p.ink))
             .child(spacer())
@@ -254,7 +254,7 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
             row().gap(4.).child(keycap(p, cmd)).child(keycap(p, key)),
         )
     };
-    let column = || col().grow(1.).w(0.).gap(5.);
+    let column = || col().grow(1.).w(0.).gap(if compact { 2. } else { 5. });
     let mut playback = column();
     if s.shortcuts_unavailable {
         panel = panel.child(label("Global shortcuts unavailable. Use the tray or bind vox selection and vox toggle in your desktop settings.",13.,p.muted).w_full().wrap());
@@ -265,6 +265,8 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
     }
     playback = playback
         .child(command("Read aloud", "Enter"))
+        .child(command("Rewind 15 seconds", "J"))
+        .child(command("Previous / next paragraph", "[ / ]"))
         .child(binding("Stop playback", keycap(p, "Esc")));
     let files = column()
         .child(command("Open text", "O"))

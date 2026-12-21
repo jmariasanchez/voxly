@@ -1,15 +1,19 @@
 //! One streaming path for the CLI, desktop player, and atomic WAV exports.
-use crate::engine::Engine;
+use crate::{
+    engine::{Cursor, Engine, Reading},
+    prepare::Dictionary,
+};
 use anyhow::{Context, Result, ensure};
 use libsonic::SonicStream;
 use rodio::{OutputStream, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use std::{
+    cell::Cell,
     fs::File,
     io::BufWriter,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -23,6 +27,16 @@ pub const TOO_LONG: &str = "Text exceeds 2 MiB. Read a shorter section.";
 pub struct Control {
     stopped: AtomicBool,
     sink: OnceLock<Arc<Sink>>,
+    pub seek: Seek,
+    pub dictionary: OnceLock<Arc<Dictionary>>,
+    pub speed: AtomicU16,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Seek {
+    pub cursor: Cursor,
+    pub offset: f64,
+    pub paused: bool,
 }
 
 impl Control {
@@ -60,7 +74,15 @@ pub struct Request {
 pub enum Event {
     Status(String),
     Language(String),
-    Audio { seconds: f64, level: f32 },
+    Audio {
+        seconds: f64,
+        level: f32,
+    },
+    Phrase {
+        seconds: f64,
+        cursor: Cursor,
+        speed: u16,
+    },
 }
 
 struct Export {
@@ -169,6 +191,9 @@ impl Player {
             .open_stream_or_fallback()?;
         stream.log_on_drop(false);
         let sink = Arc::new(Sink::connect_new(stream.mixer()));
+        if control.seek.paused {
+            sink.pause();
+        }
         control
             .sink
             .set(sink.clone())
@@ -252,9 +277,21 @@ struct Output {
     rate: u32,
     seconds: f64,
     last_update: Option<Instant>,
+    skip: usize,
+    started: bool,
+    speed: u16,
 }
 
 impl Output {
+    fn tempo(rate: u32, speed: u16) -> Result<Option<SonicStream>> {
+        if speed == 100 {
+            return Ok(None);
+        }
+        let mut stream = SonicStream::new(rate, 1)?;
+        stream.set_speed(speed as f32 / 100.);
+        Ok(Some(stream))
+    }
+
     fn new(req: &Request, rate: u32) -> Result<Self> {
         let destination = match &req.output {
             Some(path) => Destination::File(Export::new(path, rate).context("Cannot create WAV")?),
@@ -262,20 +299,35 @@ impl Output {
                 Destination::Device(Player::open(&req.control).context("Cannot open audio output")?)
             }
         };
-        let tempo = if req.speed == 100 {
-            None
-        } else {
-            let mut stream = SonicStream::new(rate, 1)?;
-            stream.set_speed(req.speed as f32 / 100.);
-            Some(stream)
-        };
         Ok(Self {
             destination,
-            tempo,
+            tempo: Self::tempo(rate, req.speed)?,
             rate,
             seconds: 0.,
             last_update: None,
+            skip: (req.control.seek.offset * f64::from(rate)).floor() as usize,
+            started: false,
+            speed: req.speed,
         })
+    }
+
+    fn phrase(&mut self, cursor: Cursor, control: &Control, emit: &impl Fn(Event)) -> Result<()> {
+        // A fresh tempo stream per phrase makes its output reconstructible on seek.
+        if self.started {
+            if self.tempo.is_some() {
+                self.push(&[], control, emit)?;
+            }
+            self.speed = control.speed.load(Ordering::Relaxed);
+            self.skip = 0;
+            self.tempo = Self::tempo(self.rate, self.speed)?;
+        }
+        self.started = true;
+        emit(Event::Phrase {
+            seconds: self.seconds,
+            cursor,
+            speed: self.speed,
+        });
+        Ok(())
     }
 
     fn push(&mut self, samples: &[f32], control: &Control, emit: &impl Fn(Event)) -> Result<()> {
@@ -291,6 +343,9 @@ impl Output {
         } else {
             samples
         };
+        let skipped = self.skip.min(data.len());
+        self.skip -= skipped;
+        let data = &data[skipped..];
         if data.is_empty() {
             return Ok(());
         }
@@ -298,6 +353,12 @@ impl Output {
             Destination::File(file) => file.write(data)?,
             Destination::Device(p) => {
                 // Bound lookahead so a paused reader cannot synthesize a whole book into RAM.
+                if self.seconds == 0. && control.seek.paused {
+                    emit(Event::Audio {
+                        seconds: 0.,
+                        level: 0.,
+                    });
+                }
                 p.wait(control, Some(self.seconds), emit)?;
                 p.append(self.rate, self.seconds, data);
                 if self.seconds == 0. {
@@ -339,13 +400,27 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
         );
     }
     let mut out = None;
+    let marker = Cell::new(None);
+    let _ = req
+        .control
+        .speed
+        .compare_exchange(0, req.speed, Ordering::Relaxed, Ordering::Relaxed);
     engine.speak(
         req.model,
         req.voice,
-        req.text.trim(),
+        Reading {
+            text: req.text.trim(),
+            start: req.control.seek.cursor,
+            dictionary: req.control.dictionary.get().map(Arc::as_ref),
+        },
         |message| match message {
             crate::engine::Message::Status(s) => emit(Event::Status(s.into())),
             crate::engine::Message::Language(s) => emit(Event::Language(s.into())),
+            crate::engine::Message::Phrase(cursor) => {
+                if req.control.dictionary.get().is_some() {
+                    marker.set(Some(cursor));
+                }
+            }
         },
         |rate, samples| {
             if samples.is_empty() {
@@ -356,6 +431,9 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
             }
             let output = out.as_mut().unwrap();
             ensure!(rate == output.rate, "Sample rate changed during speech");
+            if let Some(cursor) = marker.take() {
+                output.phrase(cursor, &req.control, &emit)?;
+            }
             output.push(samples, &req.control, &emit)
         },
         || req.control.stopped(),
@@ -378,6 +456,77 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seek_preserves_the_audio_suffix_across_speed_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let real = std::env::var_os("VOX_TEST_PHONON").is_some();
+        let mut engine = Engine::default();
+        let mut render = |name: &str, seek: Seek, speed: u16| -> Result<_> {
+            let path = dir.path().join(name);
+            let control = Control {
+                seek,
+                ..Default::default()
+            };
+            let _ = control.dictionary.set(Arc::default());
+            control.speed.store(140, Ordering::Relaxed);
+            let req = Request {
+                model:0, voice:0, output:Some(path.clone()), speed, control:Arc::new(control),
+                text:"We begin with a short introduction.\n\nThe train is leaving in five minutes. Please collect your belongings and proceed to the nearest exit.\n\nThis is the final paragraph.".into(),
+            };
+            let marks = std::cell::RefCell::new(Vec::new());
+            let emit = |event| {
+                if let Event::Phrase {
+                    seconds,
+                    cursor,
+                    speed,
+                } = event
+                {
+                    marks.borrow_mut().push((cursor, seconds, speed));
+                }
+            };
+            if real {
+                run(&mut engine, &req, emit)?;
+            } else {
+                let mut out = Output::new(&req, 24000)?;
+                for i in seek.cursor.paragraph..3 {
+                    out.phrase(Cursor::at_paragraph(i), &req.control, &emit)?;
+                    for k in 0..50 {
+                        let pcm = (0..960)
+                            .map(|j| ((j + 960 * k + i) as f32 * 0.043).sin() * 0.5)
+                            .collect::<Vec<_>>();
+                        out.push(&pcm, &req.control, &emit)?;
+                    }
+                }
+                out.push(&[], &req.control, &emit)?;
+                let Destination::File(file) = out.destination else {
+                    unreachable!()
+                };
+                file.finish()?;
+            }
+            let pcm = hound::WavReader::open(path)?
+                .into_samples::<i16>()
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((marks.into_inner(), pcm))
+        };
+        let (marks, whole) = render("all.wav", Seek::default(), 100)?;
+        assert!(marks.len() >= 3);
+        let (cursor, start, speed) = marks[1];
+        assert_eq!(speed, 140);
+        assert_eq!(cursor.paragraph, 1);
+        let seek = Seek {
+            cursor,
+            offset: 0.5,
+            paused: false,
+        };
+        let (remaining, tail) = render("tail.wav", seek, speed)?;
+        assert_eq!(remaining.len() + 1, marks.len());
+        let expected = &whole[(start * 24000.).round() as usize + 12000..];
+        assert!(!expected.is_empty());
+        assert_eq!(tail.len(), expected.len());
+        assert!(tail == expected, "PCM differs from uninterrupted rendering");
+        Ok(())
+    }
 
     #[test]
     fn lookahead_recovers_from_starvation_and_stays_bounded() {

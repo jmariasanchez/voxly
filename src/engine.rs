@@ -9,6 +9,7 @@ use ptts::{
 };
 use sha2::{Digest, Sha256};
 use std::{
+    collections::VecDeque,
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -315,6 +316,44 @@ fn route(language: Option<whatlang::Lang>, multilingual: bool) -> Lang {
 pub enum Message<'a> {
     Status(&'a str),
     Language(&'a str),
+    Phrase(Cursor),
+}
+
+/// Coordinates in the original document, not offsets into expanded speech.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cursor {
+    pub paragraph: usize,
+    passage: usize,
+    phrase: usize,
+}
+
+pub struct Reading<'a> {
+    pub text: &'a str,
+    pub start: Cursor,
+    pub dictionary: Option<&'a Dictionary>,
+}
+
+impl<'a> From<&'a str> for Reading<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            start: Cursor::default(),
+            dictionary: None,
+        }
+    }
+}
+
+impl Cursor {
+    pub fn at_paragraph(paragraph: usize) -> Self {
+        Self {
+            paragraph,
+            ..Self::default()
+        }
+    }
+}
+
+pub fn paragraphs(text: &str) -> impl Iterator<Item = &str> {
+    text.split("\n\n").filter(|s| !s.trim().is_empty())
 }
 
 fn build(
@@ -382,11 +421,43 @@ pub struct Engine {
     multilingual: Option<Synth>,
     local: Option<PathBuf>,
     workers: quality::Workers,
+    pub replay: Replay,
+}
+
+// The CPU decoder batches whichever frames happen to be ready. Reusing a
+// completed phrase is both faster and more precise than regenerating it.
+#[derive(Default)]
+pub struct Replay {
+    phrases: VecDeque<Recorded>,
+    samples: usize,
+}
+
+struct Recorded {
+    cursor: Cursor,
+    key: [u8; 32],
+    blocks: Vec<Vec<f32>>,
+    len: usize,
+}
+
+impl Replay {
+    const LIMIT: usize = 24_000 * 60;
+
+    fn insert(&mut self, entry: Recorded) {
+        if entry.len > Self::LIMIT {
+            return;
+        }
+        while self.samples + entry.len > Self::LIMIT || self.phrases.len() >= 128 {
+            self.samples -= self.phrases.pop_front().unwrap().len;
+        }
+        self.samples += entry.len;
+        self.phrases.push_back(entry);
+    }
 }
 
 impl Engine {
     pub fn set_local(&mut self, path: Option<PathBuf>) {
         if self.local != path {
+            self.replay = Replay::default();
             self.synth[1] = None;
             self.local = path;
         }
@@ -410,21 +481,37 @@ impl Engine {
         Ok(Arc::new(synth.session_default(&options)?))
     }
 
-    pub fn speak(
+    pub fn speak<'a>(
         &mut self,
         model: usize,
         voice: usize,
-        text: &str,
+        input: impl Into<Reading<'a>>,
         mut progress: impl FnMut(Message<'_>),
         mut audio: impl FnMut(u32, &[f32]) -> Result<()>,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
+        let Reading {
+            text,
+            start,
+            dictionary,
+        } = input.into();
+        let tracking = dictionary.is_some();
+        if !tracking {
+            self.replay = Replay::default();
+        }
         let index = model;
         let model = MODELS.get(index).context("Unknown Phonon model")?;
         let voice = *model.voices.get(voice).context("Unknown Phonon voice")?;
         ensure!(!text.trim().is_empty(), "No text to speak");
         check(&cancelled)?;
-        let dictionary = Dictionary::load()?;
+        let loaded;
+        let mut cleaner = match dictionary {
+            Some(dict) => dict.stream(),
+            None => {
+                loaded = Dictionary::load()?;
+                loaded.stream()
+            }
+        };
         let multi_dir = std::env::var_os("VOX_MULTILINGUAL_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -450,7 +537,7 @@ impl Engine {
             .with_context(|| format!("Voice {voice} is not in this checkpoint"))?;
         let session = Arc::new(
             synth
-                .session_default(&SpeechOptions::default().voice(voice))
+                .session_default(&SpeechOptions::default().voice(&voice))
                 .context("Cannot prepare voice")?,
         );
         let mut multi_session = None;
@@ -463,12 +550,12 @@ impl Engine {
         } else {
             text
         };
-        for paragraph in text.split("\n\n") {
+        for (p, paragraph) in paragraphs(text).enumerate() {
             let mut pause = spoken;
-            for passage in passages(paragraph) {
+            for (w, passage) in passages(paragraph).enumerate() {
                 check(&cancelled)?;
-                let clean = dictionary.prepare(passage);
-                if clean.is_empty() {
+                let clean = cleaner.prepare(passage);
+                if (p, w) < (start.paragraph, start.passage) || clean.is_empty() {
                     continue;
                 }
                 let language = detected(&clean);
@@ -495,6 +582,7 @@ impl Engine {
                 }
                 let normalized = Normalize::for_lang(lang).apply(&clean);
                 let mut remaining = normalized.trim();
+                let mut phrase = 0;
                 while !remaining.is_empty() {
                     check(&cancelled)?;
                     let (part, rest) = quality::segment(remaining, PHONON_TOKENS, |s| {
@@ -504,12 +592,65 @@ impl Engine {
                     if !part.contains(char::is_alphanumeric) {
                         continue;
                     }
+                    let cursor = Cursor {
+                        paragraph: p,
+                        passage: w,
+                        phrase,
+                    };
+                    phrase += 1;
+                    if cursor < start {
+                        continue;
+                    }
                     let rate = current.sample_rate();
                     if pause {
                         audio(rate, &vec![0.; rate as usize * 15 / 100])?;
                         pause = false;
                     }
-                    speak_part(&self.workers, current, part, &mut audio, &cancelled)?;
+                    progress(Message::Phrase(cursor));
+                    if tracking {
+                        let key = Sha256::new()
+                            .chain_update(model.id)
+                            .chain_update(&voice)
+                            .chain_update([lang as u8])
+                            .chain_update(part)
+                            .finalize()
+                            .into();
+                        if let Some(record) = self
+                            .replay
+                            .phrases
+                            .iter()
+                            .find(|r| r.cursor == cursor && r.key == key)
+                        {
+                            for block in &record.blocks {
+                                check(&cancelled)?;
+                                audio(rate, block)?;
+                            }
+                        } else {
+                            let mut record = Recorded {
+                                cursor,
+                                key,
+                                blocks: Vec::new(),
+                                len: 0,
+                            };
+                            speak_part(
+                                &self.workers,
+                                current,
+                                part,
+                                &mut |rate, pcm| {
+                                    audio(rate, pcm)?;
+                                    record.len += pcm.len();
+                                    if record.len <= Replay::LIMIT {
+                                        record.blocks.push(pcm.to_vec());
+                                    }
+                                    Ok(())
+                                },
+                                &cancelled,
+                            )?;
+                            self.replay.insert(record);
+                        }
+                    } else {
+                        speak_part(&self.workers, current, part, &mut audio, &cancelled)?;
+                    }
                     spoken = true;
                 }
             }
@@ -547,6 +688,27 @@ fn speak_part(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_bounds_samples_and_phrase_count_without_keeping_partial_audio() {
+        let mut replay = Replay::default();
+        let entry = |index, len| Recorded {
+            cursor: Cursor::at_paragraph(index),
+            key: [0; 32],
+            blocks: vec![],
+            len,
+        };
+        replay.insert(entry(0, Replay::LIMIT));
+        replay.insert(entry(1, Replay::LIMIT + 1));
+        assert_eq!(replay.samples, Replay::LIMIT);
+        assert_eq!(replay.phrases.back().unwrap().cursor.paragraph, 0);
+        for i in 2..=130 {
+            replay.insert(entry(i, 1));
+        }
+        assert_eq!(replay.samples, 128);
+        assert_eq!(replay.phrases.len(), 128);
+        assert_eq!(replay.phrases.front().unwrap().cursor.paragraph, 3);
+    }
 
     #[test]
     fn language_routing_requires_confident_text_and_opt_in() {

@@ -135,7 +135,7 @@ impl Palette {
                     .child(label(value, 13., self.ink))
                     .on_press(move |s: &mut State| {
                         if speed {
-                            s.prefs.speed = Preferences::default().speed;
+                            return s.change_speed(100 - s.prefs.speed as i16);
                         } else {
                             s.prefs.font_size = Preferences::default().font_size;
                         }
@@ -475,13 +475,17 @@ fn transport(s: &State, p: Palette, compact: bool, reduce: bool) -> El {
             );
     } else {
         let paused = s.phase == Phase::Paused;
+        let navigating = s.book.is_some() && matches!(s.phase, Phase::Playing | Phase::Paused);
+        let start = match (navigating, compact) {
+            (true, true) => 32,
+            (true, false) => 18,
+            (false, true) => 12,
+            _ => 0,
+        };
+        if start < 32 {
+            bar = bar.child(trace(p, &s.levels[start..], paused, reduce));
+        }
         bar = bar
-            .child(trace(
-                p,
-                &s.levels[if compact { 12 } else { 0 }..],
-                paused,
-                reduce,
-            ))
             .child(
                 col()
                     .gap(3.)
@@ -489,6 +493,58 @@ fn transport(s: &State, p: Palette, compact: bool, reduce: bool) -> El {
                     .child(label(s.source, 12., p.muted)),
             )
             .child(spacer());
+        if navigating {
+            let jump = |id: &str, title: &str, glyph: &'static Icon, action: Move| {
+                p.target(id, title)
+                    .size(34., 36.)
+                    .px(0.)
+                    .help(title.to_owned())
+                    .child(icon(glyph, 17.).color(p.ink))
+                    .on_press(move |s: &mut State| s.navigate(action))
+            };
+            let mut group = row()
+                .center_y()
+                .padding(2.)
+                .radius(11.)
+                .fill(p.wash)
+                .child(jump(
+                    "previous",
+                    "Previous paragraph",
+                    &PREVIOUS,
+                    Move::Previous,
+                ))
+                .child(
+                    p.target("rewind", "Rewind 15 seconds")
+                        .help("Rewind 15 seconds")
+                        .px(6.)
+                        .gap(3.)
+                        .child(icon(&REWIND, 16.).color(p.ink))
+                        .child(label("15s", 12., p.ink))
+                        .on_press(|s: &mut State| s.navigate(Move::Back)),
+                );
+            if s.book
+                .as_ref()
+                .is_some_and(|b| b.paragraph(s.elapsed) + 1 < b.paragraphs)
+            {
+                group = group.child(jump("next", "Next paragraph", &NEXT, Move::Next));
+            } else {
+                group = group.child(
+                    row()
+                        .size(34., 36.)
+                        .center()
+                        .child(icon(&NEXT, 17.).color(p.muted.alpha(0.35))),
+                );
+            }
+            bar = bar.child(group).child(
+                p.stepper(
+                    "speed",
+                    "playback speed",
+                    format!("{:.1}×", s.prefs.speed as f32 / 100.),
+                    |s, delta| s.change_speed(delta * 10),
+                )
+                .help("Applies to newly generated phrases"),
+            );
+        }
         if matches!(s.phase, Phase::Paused | Phase::Playing) {
             bar = bar.child(
                 p.command("stop", "Stop", &STOP, |s, _| s.stop())
@@ -514,6 +570,43 @@ fn transport(s: &State, p: Palette, compact: bool, reduce: bool) -> El {
 
 fn footer(s: &State, p: Palette, compact: bool) -> El {
     let bar = row().w_full().center_y().gap(7.).min_h(32.);
+    if let Some(book) = &s.book
+        && s.phase == Phase::Idle
+        && (!s.settings || s.error)
+    {
+        let note = if s.error {
+            s.error_message.clone()
+        } else {
+            format!(
+                "{}  ·  {}  ·  Paragraph {} of {}",
+                s.source,
+                clock(s.elapsed),
+                book.paragraph(s.elapsed) + 1,
+                book.paragraphs
+            )
+        };
+        return bar
+            .child(
+                label(&note, 13., if s.error { p.alert } else { p.muted })
+                    .help(note)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap()
+                    .max_lines(2),
+            )
+            .child(
+                p.command("continue", "Resume", &PLAY, |s, _| s.navigate(Move::Resume))
+                    .fill(p.tint)
+                    .help("Continue the last reading on the current output"),
+            )
+            .child(
+                p.target("forget", "Forget reading")
+                    .px(6.)
+                    .help("Forget reading")
+                    .child(icon(&CROSS, 16.).color(p.muted))
+                    .on_press(|s: &mut State| s.forget()),
+            );
+    }
     if s.error {
         return bar
             .child(
@@ -546,6 +639,15 @@ fn footer(s: &State, p: Palette, compact: bool) -> El {
     }
     let message = if s.phase != Phase::Idle && !s.language.is_empty() {
         s.language.clone()
+    } else if let Some(book) = &s.book
+        && matches!(s.phase, Phase::Paused | Phase::Playing)
+    {
+        format!(
+            "{}  ·  Paragraph {} of {}",
+            s.status,
+            book.paragraph(s.elapsed) + 1,
+            book.paragraphs
+        )
     } else if s.status.is_empty() {
         match (s.prefs.model, s.cached) {
             (0, true) => "On device".to_string(),
@@ -649,7 +751,7 @@ pub(super) fn hud(h: &Hud, cx: &mut Cx<Hud>) -> El {
         open = open
             .child(trace(
                 p,
-                &h.levels[18..],
+                &h.levels[if h.navigable { 24 } else { 18 }..],
                 paused,
                 cx.system_reduced_motion(),
             ))
@@ -676,6 +778,17 @@ pub(super) fn hud(h: &Hud, cx: &mut Cx<Hud>) -> El {
         .child(open.on_press(|h: &mut Hud| h.app.open()))
         .child(spacer());
     if matches!(h.phase, Phase::Playing | Phase::Paused) {
+        if h.navigable {
+            pill = pill.child(
+                p.target("rewind", "Rewind 15 seconds")
+                    .help("Rewind 15 seconds")
+                    .px(2.)
+                    .gap(2.)
+                    .child(icon(&REWIND, 16.).color(p.ink))
+                    .child(label("15", 12., p.ink))
+                    .on_press(|h: &mut Hud| h.app.update(|s, _| s.navigate(Move::Back))),
+            );
+        }
         pill = pill.child(
             p.target("toggle", if paused { "Resume" } else { "Pause" })
                 .size(38., 38.)

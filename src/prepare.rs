@@ -58,14 +58,32 @@ impl Dictionary {
         Ok(Self(entries))
     }
 
-    /// Clean one bounded passage. Leave numbers, dates and addresses to ptts.
+    pub fn stream(&self) -> Cleaner<'_> {
+        Cleaner {
+            dictionary: self,
+            fence: None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn prepare(&self, input: &str) -> String {
+        self.stream().prepare(input)
+    }
+}
+
+pub struct Cleaner<'a> {
+    dictionary: &'a Dictionary,
+    fence: Option<&'static str>,
+}
+
+impl Cleaner<'_> {
+    /// Clean one bounded passage. Leave numbers, dates and addresses to ptts.
+    pub fn prepare(&mut self, input: &str) -> String {
         let mut text = String::new();
-        let mut fence = None;
         for line in input.lines().map(str::trim) {
-            if let Some(marker) = fence {
+            if let Some(marker) = self.fence {
                 if line == marker {
-                    fence = None;
+                    self.fence = None;
                     continue;
                 }
                 text.push_str(line);
@@ -75,7 +93,7 @@ impl Dictionary {
                         .chars()
                         .all(|c| word(c) || matches!(c, '+' | '-' | '#'))
             }) {
-                fence = Some(marker);
+                self.fence = Some(marker);
                 continue;
             } else {
                 inline(strip_prefix(line), &mut text);
@@ -86,7 +104,7 @@ impl Dictionary {
             .replace(['\u{ad}', '\u{feff}'], "")
             .replace(|c: char| c.is_control() || c == '\u{200b}', " ");
         let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if self.0.is_empty() {
+        if self.dictionary.0.is_empty() {
             return clean;
         }
         let mut output = String::new();
@@ -98,7 +116,7 @@ impl Dictionary {
             rest = &rest[start..];
             let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
             let token = &rest[..end];
-            let replacement = self.0.get(token).map_or(token, |s| s.trim());
+            let replacement = self.dictionary.0.get(token).map_or(token, |s| s.trim());
             // Fall back to the full passage rather than truncating its tail.
             let Some(left) = budget.checked_sub(replacement.len().saturating_sub(token.len()))
             else {
@@ -172,6 +190,21 @@ mod tests {
         assert_eq!(dict.prepare(raw), "News Read me a_b Item let n = -42;");
         let native = "- 42 −3 -$8.99 2026-12-21 a+b@x.org https://x.org/a_b?q=5 [unfinished](foo";
         assert_eq!(dict.prepare(native), native);
+    }
+
+    #[test]
+    fn fences_span_passages_and_blank_paragraphs() {
+        let dict = Dictionary::default();
+        for (marker, other) in [("```", "~~~"), ("~~~", "```")] {
+            let mut cleaner = dict.stream();
+            let body = "x".repeat(1017);
+            assert_eq!(cleaner.prepare(&format!("{marker}rs\n{body}\n")), body);
+            assert_eq!(cleaner.prepare("\r\n\n"), "");
+            assert_eq!(cleaner.prepare(other), other);
+            assert_eq!(cleaner.prepare("# **literal**"), "# **literal**");
+            assert_eq!(dict.stream().prepare("# **fresh**"), "fresh");
+            assert_eq!(cleaner.prepare(&format!("{marker}\n## **after**")), "after");
+        }
     }
 
     #[test]

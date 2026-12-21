@@ -12,6 +12,9 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    PREVIOUS: "M5 5v14M19 5L9 12l10 7z",
+    NEXT: "M19 5v14M5 5l10 7-10 7z",
+    REWIND: "M3 4v6h6M3.5 10a9 9 0 1 1 2.5 9",
     READER: "M5 4h14v16H5zM9 4v16M12.5 8H16M12.5 12H16",
     SOUND: "M3 10v4M7.5 6v12M12 3v18M16.5 8v8M21 10v4",
     SLIDERS: "M3 7h4m6 0h8M3 17h9m6 0h3M7 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0M12 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0",

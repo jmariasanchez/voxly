@@ -107,6 +107,7 @@ fn main() -> Result<()> {
                 &mut engine::Engine::default(),
                 &request,
                 |event| match event {
+                    audio::Event::Phrase { .. } => (),
                     audio::Event::Status(message) | audio::Event::Language(message) => {
                         if !message.is_empty() {
                             eprintln!("{message}");
