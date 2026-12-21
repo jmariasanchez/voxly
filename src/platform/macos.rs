@@ -48,30 +48,69 @@ impl Owned {
     }
 
     fn attribute(&self, name: &str) -> Result<Self> {
+        self.optional_attribute(name)?.context(NO_SELECTION)
+    }
+
+    fn string(name: &str) -> Result<Self> {
         let chars: Vec<_> = name.encode_utf16().collect();
+        let key = unsafe {
+            CFStringCreateWithCharacters(ptr::null(), chars.as_ptr(), chars.len() as isize)
+        };
+        ensure!(!key.is_null(), "Cannot create AX key");
+        Ok(Owned(key))
+    }
+
+    fn optional_attribute(&self, name: &str) -> Result<Option<Self>> {
         unsafe {
             ensure!(
                 CFGetTypeID(self.0) == AXUIElementGetTypeID(),
                 "Invalid AX element"
             );
-            let key =
-                CFStringCreateWithCharacters(ptr::null(), chars.as_ptr(), chars.len() as isize);
-            ensure!(!key.is_null(), "Cannot create AX key");
-            let key = Owned(key);
+            let key = Self::string(name)?;
             let mut value = ptr::null();
             let status = AXUIElementCopyAttributeValue(self.0, key.0, &mut value);
+            // kAXErrorAttributeUnsupported or kAXErrorNoValue
+            if matches!(status, -25205 | -25212) {
+                return Ok(None);
+            }
             ensure!(
                 status == 0 && !value.is_null(),
                 "Cannot read {name} (AX error {status})"
             );
-            Ok(Owned(value))
+            Ok(Some(Owned(value)))
         }
     }
 }
 
-fn focused_element(system: &Owned) -> Option<Owned> {
+fn guarded_read<T>(
+    secure: bool,
+    focused: impl Fn() -> bool,
+    read: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if secure || !focused() {
+        return None;
+    }
+    let text = read()?;
+    focused().then_some(text)
+}
+
+fn selected_text(element: &Owned, focused: impl Fn() -> bool) -> Option<Owned> {
+    // Subroles are optional, but other AX failures must not bypass the guard.
+    let secure = Owned::string("AXSecureTextField").ok()?;
+    let subrole = element.optional_attribute("AXSubrole").ok()?;
+    let protected = subrole.is_some_and(|role| unsafe {
+        CFGetTypeID(role.0) != CFStringGetTypeID() || CFEqual(role.0, secure.0) != 0
+    });
+    guarded_read(protected, focused, || {
+        element.attribute("AXSelectedText").ok()
+    })
+}
+
+fn focused_selection(system: &Owned) -> Option<Owned> {
     if let Ok(element) = system.attribute("AXFocusedUIElement") {
-        return Some(element);
+        return selected_text(&element, || {
+            system.still_focused("AXFocusedUIElement", &element)
+        });
     }
 
     // Comet and Chrome can report kAXErrorNoValue until an accessibility
@@ -90,17 +129,21 @@ fn focused_element(system: &Owned) -> Option<Owned> {
     let app = Owned(app);
     let window = app.attribute("AXFocusedWindow").ok();
     let _ = app.attribute("AXRole");
+    let still_front = || {
+        workspace.frontmostApplication().as_ref() == Some(&front)
+            && window
+                .as_ref()
+                .is_none_or(|w| app.still_focused("AXFocusedWindow", w))
+    };
     for delay in [0, 35, 65, 120, 240, 400] {
         thread::sleep(Duration::from_millis(delay));
-        if workspace.frontmostApplication()? != front
-            || window
-                .as_ref()
-                .is_some_and(|w| !app.still_focused("AXFocusedWindow", w))
-        {
+        if !still_front() {
             return None;
         }
         if let Ok(element) = app.attribute("AXFocusedUIElement") {
-            return Some(element);
+            return selected_text(&element, || {
+                app.still_focused("AXFocusedUIElement", &element) && still_front()
+            });
         }
     }
     None
@@ -117,11 +160,7 @@ pub(super) fn selection() -> Result<String> {
             !system.is_null(),
             "Cannot access system accessibility element"
         );
-        let focused = focused_element(&Owned(system)).context(NO_SELECTION)?;
-        let text = focused
-            .attribute("AXSelectedText")
-            .ok()
-            .context(NO_SELECTION)?;
+        let text = focused_selection(&Owned(system)).context(NO_SELECTION)?;
         ensure!(
             CFGetTypeID(text.0) == CFStringGetTypeID(),
             "Selection is not text"
@@ -154,4 +193,39 @@ pub(super) fn clipboard() -> Result<String> {
         .output()
         .context("Cannot launch pbpaste")?;
     super::decode(output, "pbpaste")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::guarded_read;
+
+    #[test]
+    fn secure_or_unfocused_never_reads_text() {
+        for (secure, focused) in [(true, true), (false, false)] {
+            assert_eq!(
+                guarded_read::<()>(secure, || focused, || panic!("unexpected read")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn only_returns_text_if_focus_survives_read() {
+        let focused = std::cell::Cell::new(true);
+        assert_eq!(
+            guarded_read(false, || focused.get(), || Some("stable")),
+            Some("stable")
+        );
+        assert_eq!(
+            guarded_read(
+                false,
+                || focused.get(),
+                || {
+                    focused.set(false);
+                    Some("stale")
+                }
+            ),
+            None
+        );
+    }
 }
