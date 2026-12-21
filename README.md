@@ -165,6 +165,13 @@ Vox works in 1 KiB windows, then fits normalized text to **50 Phonon tokens** pe
 
 See the [speech quality suite](tests/quality/README.md) for hard sentences, long-form benchmarks, optional local transcription, and simulated audio-device failure.
 
+The Rust suite includes [Hegel](https://hegel.dev/) properties. For a larger generated run and a separate [TLA+ playback check](tests/formal/README.md), run:
+
+```sh
+HEGEL_TEST_CASES=2000 HEGEL_SEED=20261221 cargo test --release --locked properties::
+tests/formal/check.sh  # Java, downloads the pinned TLC jar on first use
+```
+
 ```sh
 cargo fmt --check
 cargo test --release --locked
