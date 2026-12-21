@@ -73,11 +73,33 @@ fn check(cancelled: &impl Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
+fn default_dir() -> Option<PathBuf> {
+    Some(
+        dirs::cache_dir()?
+            .join("vox")
+            .join(MODELS[0].id)
+            .join(REVISION),
+    )
+}
+
+/// UI hint only. Loading still verifies every SHA-256 digest.
+pub fn default_cached() -> bool {
+    default_dir().is_some_and(|dir| assets_present(&dir))
+}
+
+fn assets_present(dir: &Path) -> bool {
+    ASSETS.iter().all(|asset| {
+        fs::metadata(dir.join(asset.name))
+            .is_ok_and(|meta| meta.is_file() && meta.len() == asset.bytes)
+    })
+}
+
 impl Asset {
     fn verify(
         &self,
         mut input: impl Read,
         mut output: impl Write,
+        mut received: impl FnMut(u64),
         cancelled: &impl Fn() -> bool,
     ) -> Result<bool> {
         let mut hash = Sha256::new();
@@ -95,36 +117,85 @@ impl Asset {
             }
             hash.update(&buf[..n]);
             output.write_all(&buf[..n])?;
+            received(n as u64);
         }
         Ok(total == self.bytes && format!("{:x}", hash.finalize()) == self.sha256)
     }
 
+    fn verified(&self, dir: &Path, cancelled: &impl Fn() -> bool) -> Result<bool> {
+        check(cancelled)?;
+        match File::open(dir.join(self.name)) {
+            Ok(file) => self.verify(file, io::sink(), |_| {}, cancelled),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    #[cfg(test)]
     fn cache<R: Read>(
         &self,
         dir: &Path,
         cancelled: &impl Fn() -> bool,
-        fetch: impl FnOnce() -> Result<R>,
+        mut fetch: impl FnMut() -> Result<R>,
     ) -> Result<()> {
-        let path = dir.join(self.name);
-        check(cancelled)?;
-        match File::open(&path) {
-            Ok(file) => {
-                if self.verify(file, io::sink(), cancelled)? {
-                    return Ok(());
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.into()),
+        prepare(
+            std::slice::from_ref(self),
+            dir,
+            &mut |_| {},
+            cancelled,
+            |_| fetch(),
+        )
+    }
+}
+
+fn prepare<R: Read>(
+    assets: &[Asset],
+    dir: &Path,
+    status: &mut impl FnMut(&str),
+    cancelled: &impl Fn() -> bool,
+    mut fetch: impl FnMut(&Asset) -> Result<R>,
+) -> Result<()> {
+    let mut pending = Vec::new();
+    for asset in assets {
+        if !asset
+            .verified(dir, cancelled)
+            .with_context(|| format!("Cannot check {}", asset.name))?
+        {
+            pending.push(asset);
         }
-        let mut tmp = NamedTempFile::new_in(dir)?;
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let total: u64 = pending.iter().map(|asset| asset.bytes).sum();
+    let mut downloaded = 0u64;
+    let mut percent = 0;
+    status("Downloading voice  ·  0%");
+    for asset in pending {
+        check(cancelled)?;
+        let mut tmp = NamedTempFile::new_in(dir).context("Cannot create temporary model file")?;
+        let input = fetch(asset).with_context(|| format!("Cannot download {}", asset.name))?;
+        let received = |n: u64| {
+            downloaded += n;
+            let next = downloaded * 100 / total;
+            if next > percent && next < 100 {
+                percent = next;
+                status(&format!("Downloading voice  ·  {percent}%"));
+            }
+        };
         ensure!(
-            self.verify(fetch()?, &mut tmp, cancelled)?,
-            "Unexpected size or SHA-256 mismatch"
+            asset
+                .verify(input, &mut tmp, received, cancelled)
+                .with_context(|| format!("Cannot transfer {}", asset.name))?,
+            "Unexpected size or SHA-256 mismatch for {}",
+            asset.name
         );
         check(cancelled)?;
-        tmp.persist(path)?;
-        Ok(())
+        tmp.persist(dir.join(asset.name))
+            .with_context(|| format!("Cannot save {}", asset.name))?;
     }
+    status("Downloading voice  ·  100%");
+    Ok(())
 }
 
 fn load(
@@ -143,22 +214,18 @@ fn load(
         .timeout_global(Some(Duration::from_secs(600)))
         .build()
         .into();
-    for asset in ASSETS {
-        asset
-            .cache(dir, cancelled, || {
-                status(&format!("Downloading {}", asset.name));
-                check(cancelled)?;
-                let url = format!(
-                    "https://huggingface.co/{}/resolve/{REVISION}/{}",
-                    model.id, asset.name
-                );
-                let response = agent.get(url).call().context(
-                    "Cannot download from Hugging Face. Check your connection and retry",
-                )?;
-                Ok(response.into_body().into_reader())
-            })
-            .with_context(|| format!("Cannot prepare {} for {}", asset.name, model.id))?;
-    }
+    prepare(ASSETS, dir, status, cancelled, |asset| {
+        let url = format!(
+            "https://huggingface.co/{}/resolve/{REVISION}/{}",
+            model.id, asset.name
+        );
+        let response = agent
+            .get(url)
+            .call()
+            .context("Cannot download from Hugging Face. Check your connection and retry")?;
+        Ok(response.into_body().into_reader())
+    })
+    .with_context(|| format!("Cannot prepare {}", model.id))?;
     build(dir, false, status, cancelled)
 }
 
@@ -180,7 +247,7 @@ fn load_local(
         let path = dir.join(asset.name);
         let file = File::open(&path).with_context(|| format!("Cannot read {}", path.display()))?;
         ensure!(
-            asset.verify(file, io::sink(), cancelled)?,
+            asset.verify(file, io::sink(), |_| {}, cancelled)?,
             "Wrong size or SHA-256 for {}",
             path.display()
         );
@@ -246,11 +313,7 @@ impl Engine {
                 slot.insert(load_local(&dir, &mut status, &cancelled)?)
             }
             None => {
-                let dir = dirs::cache_dir()
-                    .context("Cannot locate system cache")?
-                    .join("vox")
-                    .join(model.id)
-                    .join(REVISION);
+                let dir = default_dir().context("Cannot locate system cache")?;
                 slot.insert(load(model, &dir, &mut status, &cancelled)?)
             }
         };
@@ -283,6 +346,84 @@ mod tests {
         bytes: 3,
         sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     };
+
+    #[test]
+    fn cache_hint_requires_every_expected_size_but_not_digest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for asset in ASSETS {
+            assert!(!assets_present(dir.path()));
+            let file = File::create(dir.path().join(asset.name))?;
+            file.set_len(asset.bytes)?;
+        }
+        assert!(assets_present(dir.path()));
+        fs::write(dir.path().join(ASSETS[0].name), b"short")?;
+        assert!(!assets_present(dir.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn progress_counts_only_pending_bytes_and_skips_cached_loads() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let assets = [
+            FILE,
+            Asset {
+                name: "cached",
+                ..FILE
+            },
+            Asset {
+                name: "repair",
+                ..FILE
+            },
+        ];
+        fs::write(dir.path().join("cached"), b"abc")?;
+        fs::write(dir.path().join("repair"), b"bad")?;
+        let mut messages = Vec::new();
+        prepare(
+            &assets,
+            dir.path(),
+            &mut |s| messages.push(s.to_owned()),
+            &|| false,
+            |_| Ok(&b"abc"[..]),
+        )?;
+        assert_eq!(
+            messages,
+            [
+                "Downloading voice  ·  0%",
+                "Downloading voice  ·  50%",
+                "Downloading voice  ·  100%"
+            ]
+        );
+        prepare(
+            &assets,
+            dir.path(),
+            &mut |_| panic!("unexpected progress"),
+            &|| false,
+            |_| -> Result<io::Empty> { panic!("unexpected download") },
+        )
+    }
+
+    #[test]
+    fn repeated_percentages_and_invalid_completion_are_silent() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let asset = Asset {
+            bytes: 10_000_000,
+            ..FILE
+        };
+        let mut messages = Vec::new();
+        let result = prepare(
+            &[asset],
+            dir.path(),
+            &mut |s| messages.push(s.to_owned()),
+            &|| false,
+            |_| Ok(io::repeat(0).take(10_000_000)),
+        );
+        assert!(result.is_err());
+        let expected: Vec<_> = (0..100)
+            .map(|n| format!("Downloading voice  ·  {n}%"))
+            .collect();
+        assert_eq!(messages, expected);
+        Ok(())
+    }
 
     #[test]
     fn repairs_corruption_and_reuses_verified_file_offline() -> Result<()> {

@@ -114,6 +114,34 @@ struct Player {
     reported: u64,
 }
 
+fn metered_source(
+    rate: u32,
+    start: f64,
+    data: &[f32],
+    position: Arc<AtomicU64>,
+) -> impl Source<Item = f32> + Send + 'static + use<> {
+    const PERIOD_MS: u32 = 60;
+    // Match rodio's mono periodic_access stride, including rounding at odd rates.
+    let stride = (rate * PERIOD_MS / 1000).max(1) as usize;
+    let mut levels = data
+        .chunks(stride)
+        .map(|window| {
+            let peak = window.iter().map(|x| x.abs()).fold(0.0, f32::max);
+            peak.min(1.).sqrt().to_bits()
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+
+    // The callback runs before the first sample of each window, possibly also at EOF.
+    let source = SamplesBuffer::new(1, rate, data.to_vec()).track_position();
+    source.periodic_access(Duration::from_millis(PERIOD_MS.into()), move |source| {
+        if let Some(level) = levels.next() {
+            let millis = ((start + source.get_pos().as_secs_f64()) * 1000.) as u64;
+            position.store((millis << 32) | u64::from(level), Ordering::Relaxed);
+        }
+    })
+}
+
 impl Player {
     fn open(control: &Control) -> Result<Self> {
         let failed = Arc::new(AtomicBool::new(false));
@@ -138,17 +166,8 @@ impl Player {
     }
 
     fn append(&self, rate: u32, start: f64, data: &[f32]) {
-        // Only the audio callback knows when this buffer reaches the front of the queue.
-        // Publish time and peak together without locking or dispatching UI work from it.
-        let position = self.position.clone();
-        let peak = data.iter().map(|x| x.abs()).fold(0.0, f32::max).to_bits();
-        let source = SamplesBuffer::new(1, rate, data.to_vec()).track_position();
-        self.sink.append(
-            source.periodic_access(Duration::from_millis(80), move |source| {
-                let millis = ((start + source.get_pos().as_secs_f64()) * 1000.) as u64;
-                position.store((millis << 32) | u64::from(peak), Ordering::Relaxed);
-            }),
-        );
+        self.sink
+            .append(metered_source(rate, start, data, self.position.clone()));
     }
 
     fn wait(&mut self, control: &Control, limit: usize, emit: &impl Fn(Event)) -> Result<()> {
@@ -310,6 +329,31 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meter_tracks_window_peaks_at_playback_time() {
+        let mut data = vec![0.; 2881];
+        data[1439] = -0.25;
+        data[2880] = 1.5;
+        let position = Arc::new(AtomicU64::new(0));
+        let mut source = metered_source(24000, 2., &data, position.clone());
+        for (i, sample) in data.into_iter().enumerate() {
+            assert_eq!(source.next(), Some(sample));
+            let packed = position.load(Ordering::Relaxed);
+            let window = i / 1440;
+            assert_eq!(packed >> 32, 2000 + 60 * window as u64);
+            assert_eq!(f32::from_bits(packed as u32), [0.5, 0., 1.][window]);
+        }
+        assert_eq!(source.next(), None);
+    }
+
+    #[test]
+    fn meter_does_not_publish_an_empty_window_at_eof() {
+        let position = Arc::new(AtomicU64::new(0));
+        let source = metered_source(1000, 1., &[0.25; 60], position.clone());
+        assert_eq!(source.count(), 60);
+        assert_eq!(position.load(Ordering::Relaxed) >> 32, 1000);
+    }
 
     #[test]
     fn export_is_atomic_and_does_not_overwrite() -> Result<()> {
