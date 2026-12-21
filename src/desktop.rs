@@ -44,6 +44,7 @@ struct Hud {
 #[derive(Default)]
 pub struct State {
     editor: TextEdit,
+    window_focused: bool,
     prefs: Preferences,
     voices: bool,
     phase: Phase,
@@ -90,11 +91,24 @@ impl State {
             h.level = level;
         });
     }
-    fn start(&mut self, capture: Option<Action>, output: Option<PathBuf>) {
+    fn start(&mut self, mut capture: Option<Action>, output: Option<PathBuf>) {
         if self.active.is_some() {
             self.stop();
         }
-        if capture.is_none() && self.editor.text.trim().is_empty() {
+        let text = match capture {
+            Some(Action::Selection)
+                if self.window_focused
+                    && !self.voices
+                    && self.editor.focused
+                    && !self.editor.selected().is_empty() =>
+            {
+                capture = None;
+                self.editor.selected().to_owned()
+            }
+            Some(_) => String::new(),
+            None => self.editor.text.clone(),
+        };
+        if capture.is_none() && text.trim().is_empty() {
             return self.problem("Type something or paste text into the reader first.".into());
         }
         self.elapsed = 0.;
@@ -106,11 +120,7 @@ impl State {
         let control = Arc::new(Control::default());
         self.active = Some(control.clone());
         let request = Request {
-            text: if capture.is_none() {
-                self.editor.text.clone()
-            } else {
-                String::new()
-            },
+            text,
             output,
             control,
             model: self.prefs.model,
@@ -249,20 +259,20 @@ impl State {
             Err(e) => s.problem(e.to_string()),
         });
     }
-    fn choose_folder(&mut self, tx: &mut Tx) {
+    fn choose_folder(&mut self, tx: &mut Tx, voice: usize) {
         tx.open_folder(
             FileDialogOptions {
                 title: "Choose Phonon 4.5M folder".into(),
                 ..Default::default()
             },
-            |s: &mut Self, result, _| match result {
+            move |s: &mut Self, result, _| match result {
                 Ok(Some(path))
                     if ["model.q8.gguf", "tokenizer.json", "config.json"]
                         .iter()
                         .all(|f| path.join(f).is_file()) =>
                 {
                     s.prefs.local = Some(path);
-                    s.select(1, 0);
+                    s.select(1, voice);
                 }
                 Ok(Some(_)) => s.problem(
                     "Expected config.json, tokenizer.json and model.q8.gguf in the same folder."
@@ -326,6 +336,8 @@ pub fn run() -> Result<()> {
         App::new(spec())
             .app_id(APP_ID)
             .keep_running()
+            .on_focus(|s, focused, _| s.window_focused = focused)
+            .on_close(|s, _| s.window_focused = false)
             .on_quit(|s, _| s.stop()),
     );
     let handle = app.handle();
@@ -359,4 +371,99 @@ pub fn run() -> Result<()> {
     }
     let _tray = tray::create(handle).map_err(|err| eprintln!("Tray unavailable: {err}"));
     app.with_state(state).try_run().map_err(anyhow::Error::msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+    use std::sync::mpsc;
+
+    #[test]
+    fn only_use_editor_selection_while_focused() {
+        let (sender, jobs) = mpsc::channel();
+        let mut state = State {
+            sender: Some(sender),
+            window_focused: true,
+            editor: TextEdit::new("A café today"),
+            ..State::default()
+        };
+        state.editor.focused = true;
+        state.editor.set_selection(2, 7);
+        state.action(Action::Selection);
+        let local = jobs.try_recv().unwrap();
+        assert!(local.capture.is_none());
+        assert_eq!(local.request.text, "café");
+        state.window_focused = false;
+        state.action(Action::Selection);
+        assert!(matches!(
+            jobs.try_recv().unwrap().capture,
+            Some(Action::Selection)
+        ));
+    }
+
+    #[test]
+    fn reader_edits_and_dispatches_without_overwriting_the_draft() {
+        let (sender, jobs) = mpsc::channel();
+        let state = State {
+            sender: Some(sender),
+            ..State::default()
+        };
+        let mut ui = Runtime::new(
+            state,
+            view::reader,
+            (600., 530.),
+            Env {
+                system_dark: true,
+                scale: 1.,
+            },
+        );
+        ui.frame(0.);
+        ui.click("text");
+        ui.paste("Test words\nSecond paragraph.");
+        ui.frame(0.016);
+        ui.click("read");
+        let first = jobs.try_recv().unwrap();
+        assert_eq!(first.request.text, "Test words\nSecond paragraph.");
+        assert!(ui.state.current(&first.request.control));
+        ui.state.action(Action::Selection);
+        let next = jobs.try_recv().unwrap();
+        assert!(first.request.control.stopped());
+        assert!(!ui.state.current(&first.request.control));
+        assert_eq!(ui.state.editor.text, first.request.text);
+        assert!(matches!(next.capture, Some(Action::Selection)));
+        ui.state.progress(Event::Audio {
+            seconds: 1.5,
+            level: 0.7,
+        });
+        ui.frame(0.016);
+        ui.click("stop");
+        assert!(next.request.control.stopped());
+        assert!(ui.state.phase == Phase::Idle);
+    }
+
+    #[test]
+    fn empty_input_feedback_and_page_navigation() {
+        let mut ui = Runtime::new(
+            State::default(),
+            view::reader,
+            (700., 600.),
+            Env {
+                system_dark: true,
+                scale: 2.,
+            },
+        );
+        ui.frame(0.);
+        ui.click("read");
+        assert!(ui.state.error);
+        ui.click("dismiss");
+        ui.click("sample");
+        ui.click("voices");
+        assert!(ui.state.voices);
+        assert!(ui.find("voice-8").is_some());
+        ui.click("reader");
+        assert_eq!(ui.state.editor.text, SAMPLE);
+        ui.click("clear");
+        assert!(ui.state.editor.text.is_empty());
+    }
 }

@@ -256,6 +256,11 @@ impl Engine {
         };
         check(&cancelled)?;
         status("Generating speech");
+        let voice = synth
+            .voices()
+            .into_iter()
+            .find(|name| name.eq_ignore_ascii_case(voice))
+            .with_context(|| format!("Voice {voice} is not in this checkpoint"))?;
         let stream = synth
             .stream_with(text, &SpeechOptions::default().voice(voice))
             .context("Cannot start speech generation")?;

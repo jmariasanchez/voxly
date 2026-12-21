@@ -79,6 +79,10 @@ pub(super) fn selection() -> Result<String> {
             "Selection is not text"
         );
         let length = CFStringGetLength(text.0);
+        ensure!(
+            (0..=crate::audio::MAX_BYTES as isize).contains(&length),
+            "Selection too large. Read a shorter section"
+        );
         let mut chars = vec![0; length as usize];
         if length > 0 {
             CFStringGetCharacters(

@@ -2,14 +2,14 @@
 use crate::engine::Engine;
 use anyhow::{Context, Result, ensure};
 use libsonic::SonicStream;
-use rodio::{OutputStream, OutputStreamBuilder, Sink, buffer::SamplesBuffer};
+use rodio::{OutputStream, OutputStreamBuilder, Sink, Source, buffer::SamplesBuffer};
 use std::{
     fs::File,
     io::BufWriter,
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -110,6 +110,8 @@ struct Player {
     sink: Arc<Sink>,
     _stream: OutputStream,
     failed: Arc<AtomicBool>,
+    position: Arc<AtomicU64>,
+    reported: u64,
 }
 
 impl Player {
@@ -130,16 +132,40 @@ impl Player {
             sink,
             _stream: stream,
             failed,
+            position: Arc::default(),
+            reported: 0,
         })
     }
 
-    fn wait(&self, control: &Control, limit: usize) -> Result<()> {
+    fn append(&self, rate: u32, start: f64, data: &[f32]) {
+        // Only the audio callback knows when this buffer reaches the front of the queue.
+        // Publish time and peak together without locking or dispatching UI work from it.
+        let position = self.position.clone();
+        let peak = data.iter().map(|x| x.abs()).fold(0.0, f32::max).to_bits();
+        let source = SamplesBuffer::new(1, rate, data.to_vec()).track_position();
+        self.sink.append(
+            source.periodic_access(Duration::from_millis(80), move |source| {
+                let millis = ((start + source.get_pos().as_secs_f64()) * 1000.) as u64;
+                position.store((millis << 32) | u64::from(peak), Ordering::Relaxed);
+            }),
+        );
+    }
+
+    fn wait(&mut self, control: &Control, limit: usize, emit: &impl Fn(Event)) -> Result<()> {
         while self.sink.len() >= limit || self.sink.is_paused() {
             ensure!(!control.stopped(), "Stopped");
             ensure!(
                 !self.failed.load(Ordering::Acquire),
                 "Audio device disconnected"
             );
+            let position = self.position.load(Ordering::Relaxed);
+            if position != self.reported && !self.sink.is_paused() {
+                self.reported = position;
+                emit(Event::Audio {
+                    seconds: (position >> 32) as f64 / 1000.,
+                    level: f32::from_bits(position as u32),
+                });
+            }
             thread::sleep(Duration::from_millis(12));
         }
         ensure!(!control.stopped(), "Stopped");
@@ -204,15 +230,21 @@ impl Output {
             Destination::File(file) => file.write(data)?,
             Destination::Device(p) => {
                 // Bound lookahead so a paused reader cannot synthesize a whole book into RAM.
-                p.wait(control, 6)?;
-                p.sink
-                    .append(SamplesBuffer::new(1, self.rate, data.to_vec()));
+                p.wait(control, 6, emit)?;
+                p.append(self.rate, self.seconds, data);
+                if self.seconds == 0. {
+                    emit(Event::Audio {
+                        seconds: 0.,
+                        level: 0.,
+                    });
+                }
             }
         }
         self.seconds += data.len() as f64 / self.rate as f64;
-        if self
-            .last_update
-            .is_none_or(|t| t.elapsed() >= Duration::from_millis(75))
+        if matches!(self.destination, Destination::File(_))
+            && self
+                .last_update
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(75))
         {
             self.last_update = Some(Instant::now());
             let level = data.iter().map(|v| v.abs()).fold(0.0, f32::max);
@@ -266,8 +298,8 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
     ensure!(out.seconds > 0., "Empty audio");
     match out.destination {
         Destination::File(file) => file.finish()?,
-        Destination::Device(p) => {
-            p.wait(&req.control, 1)?;
+        Destination::Device(mut p) => {
+            p.wait(&req.control, 1, &emit)?;
             // Let the audio device consume its last submitted hardware buffer.
             thread::sleep(Duration::from_millis(100));
         }

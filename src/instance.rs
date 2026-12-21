@@ -3,7 +3,10 @@ use crate::platform::Action;
 use anyhow::{Context, Result};
 use std::{
     fs::{self, File},
-    os::unix::{fs::DirBuilderExt, net::UnixDatagram},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, PermissionsExt},
+        net::UnixDatagram,
+    },
     path::PathBuf,
 };
 
@@ -56,6 +59,11 @@ pub fn listen(receive: impl Fn(Event) + Send + 'static) -> Result<File> {
         .recursive(true)
         .mode(0o700)
         .create(&dir)?;
+    let meta = dir.symlink_metadata()?;
+    anyhow::ensure!(
+        meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+        "Vox IPC requires a private directory"
+    );
     let lock = File::options()
         .create(true)
         .truncate(false)
@@ -65,6 +73,10 @@ pub fn listen(receive: impl Fn(Event) + Send + 'static) -> Result<File> {
         .context("Another instance of Vox is starting")?;
     let path = dir.join("control");
     if path.try_exists()? {
+        anyhow::ensure!(
+            path.symlink_metadata()?.file_type().is_socket(),
+            "Vox control path is not a socket"
+        );
         fs::remove_file(&path)?;
     }
     let socket = UnixDatagram::bind(path)?;

@@ -167,7 +167,7 @@ fn voices(s: &State) -> El {
             .child(spacer())
             .child(button("use-default", if selected {"Use default"} else {"Selected"}, |s,_| s.select(0,0)).fill(c(LINE))))
         .child(row().w_full().center_y().child(label("Phonon 4.5M",16., INK)).child(spacer())
-            .child(button("folder", if available {"Change folder"} else {"Choose folder"}, State::choose_folder).fill(c(LINE))))
+            .child(button("folder", if available {"Change folder"} else {"Choose folder"}, |s, tx| s.choose_folder(tx, s.prefs.voice)).fill(c(LINE))))
         .child(label("11.8 MB   ·   CC BY-NC 4.0   ·   Noncommercial use only", 13., MUTED))
         .child(label("Accept Gradium’s terms on Hugging Face, then choose the downloaded phonon-4.5m-en-9voices folder.", 13., MUTED).w_full().wrap());
     for group in 0..3 {
@@ -178,7 +178,7 @@ fn voices(s: &State) -> El {
                 if available {
                     s.select(1, index)
                 } else {
-                    s.choose_folder(tx)
+                    s.choose_folder(tx, index)
                 }
             })
             .grow(1.)
