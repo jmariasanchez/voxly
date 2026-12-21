@@ -22,7 +22,7 @@ pub(super) struct Book {
     pub visible: bool,
     pub follow: bool,
     pub highlights: BTreeMap<Cursor, engine::Highlight>,
-    text: String,
+    pub(super) text: String,
     model: usize,
     voice: usize,
     local: Option<PathBuf>,
@@ -33,6 +33,29 @@ pub(super) struct Book {
     // can be used to resume. No audio or selected text is persisted.
     markers: Vec<Marker>,
     pub base: f64,
+    sync: Option<SyncStats>,
+}
+
+#[derive(Default)]
+struct SyncStats {
+    updates: u64,
+    lag_ms: u64,
+    max_lag_ms: u64,
+    max_step_ms: u64,
+}
+
+impl Drop for SyncStats {
+    fn drop(&mut self) {
+        if self.updates > 0 {
+            eprintln!(
+                "VOX_SYNC updates={} mean_lag_ms={:.1} max_lag_ms={} max_step_ms={}",
+                self.updates,
+                self.lag_ms as f64 / self.updates as f64,
+                self.max_lag_ms,
+                self.max_step_ms
+            );
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +88,9 @@ impl Book {
                 speed: req.speed,
             }],
             base: 0.,
+            sync: std::env::var_os("VOX_SYNC_METRICS")
+                .filter(|v| v == "1")
+                .map(|_| SyncStats::default()),
         }
     }
 
@@ -97,6 +123,44 @@ impl Book {
         self.script
             .index(self.cursor(time))
             .min(self.script.len().saturating_sub(1))
+    }
+
+    pub fn word(&self, time: f64) -> Option<(&str, std::ops::Range<usize>)> {
+        let marker = self.markers[self.index(time)];
+        let highlight = self.highlights.get(&marker.cursor)?;
+        let seconds = (time - marker.seconds) * f64::from(marker.speed) / 100.;
+        Some((&highlight.text, highlight.word(seconds)))
+    }
+
+    // Played and decoded spans use their real clocks. Estimate only the skipped
+    // prefix and unsynthesized tail, not a fixed duration per sentence.
+    pub fn progress(&self, time: f64, speed: u16) -> (f32, f64) {
+        let first = self.markers[0];
+        let skipped = self.script.words_before(self.script.index(first.cursor));
+        let elapsed = time + skipped as f64 * 6000. / (185. * f64::from(first.speed));
+        let last = *self.markers.last().unwrap();
+        let row = self.script.index(last.cursor);
+        let total = self.script.words_before(self.script.len());
+        let (end, words_left) = match self.highlights.get(&last.cursor) {
+            Some(h) => (
+                last.seconds + h.duration * 100. / f64::from(last.speed),
+                total - self.script.words_before((row + 1).min(self.script.len()))
+                    + h.trailing_words,
+            ),
+            None => (last.seconds, total - self.script.words_before(row)),
+        };
+        let remaining =
+            (end - time).max(0.) + words_left as f64 * 6000. / (185. * f64::from(speed));
+        (
+            (elapsed / (elapsed + remaining).max(0.001)) as f32,
+            remaining,
+        )
+    }
+
+    pub(super) fn start_at(&mut self, line: usize) -> Option<Cursor> {
+        let (cursor, _) = self.script.row(line)?;
+        self.markers[0].cursor = cursor;
+        Some(cursor)
     }
 
     fn seek(&mut self, action: Move, time: f64, speed: u16) -> Option<(Seek, u16)> {
@@ -165,6 +229,7 @@ impl State {
             && book.follow
             && !self.voices
             && !self.settings
+            && !self.show_shelf
         {
             let row = format!("sentence-{}", book.current_line(self.elapsed));
             tx.scroll_center_highlight_in("transcript", row, "spoken");
@@ -172,16 +237,39 @@ impl State {
     }
 
     pub(super) fn advance(&mut self, event: super::Event, tx: &mut rune::Tx) {
-        let previous = self.book.as_ref().map(|b| b.cursor(self.elapsed));
+        let before = self.elapsed;
         let starting = self.phase == Phase::Preparing;
         let audio = matches!(event, super::Event::Audio { .. });
         self.progress(event);
         if audio && let Some(book) = &mut self.book {
+            if let (Some(stats), Some(control)) = (&mut book.sync, &self.active) {
+                let lag = control
+                    .rendered_ms()
+                    .saturating_sub(((self.elapsed - book.base) * 1000.).round() as u64);
+                stats.updates += 1;
+                stats.lag_ms += lag;
+                stats.max_lag_ms = stats.max_lag_ms.max(lag);
+                stats.max_step_ms = stats
+                    .max_step_ms
+                    .max(((self.elapsed - before) * 1000.).round() as u64);
+            }
             let current = book.cursor(self.elapsed);
-            if starting || Some(current) != previous {
+            if starting || current != book.cursor(before) {
                 // Keep only current and queued ranges, never an entire normalized book.
                 book.highlights.retain(|cursor, _| *cursor >= current);
                 self.reveal_phrase(tx);
+            } else if book.follow
+                && book.visible
+                && !self.voices
+                && !self.settings
+                && !self.show_shelf
+                && book.word(before) != book.word(self.elapsed)
+            {
+                tx.scroll_center_highlight_unless_visible_in(
+                    "transcript",
+                    format!("sentence-{}", book.current_line(self.elapsed)),
+                    "spoken",
+                );
             }
         }
     }
@@ -215,6 +303,8 @@ impl State {
             local: book.local.clone(),
             capture: None,
             track: false,
+            clean: false,
+            sentence: 0,
             replay: Some(book.replay.clone()),
         };
         self.elapsed = book.base;
@@ -322,6 +412,19 @@ mod tests {
         );
         s.finish(Ok(5.));
         assert!(s.book.is_none());
+    }
+
+    #[test]
+    fn time_remaining_tracks_speed_and_skipped_text() {
+        let (mut s, _jobs) = reading();
+        let b = s.book.as_mut().unwrap();
+        let (start, seconds) = b.progress(0., 100);
+        assert_eq!(start, 0.);
+        assert_eq!(b.progress(0., 200).1, seconds / 2.);
+        assert_eq!(b.start_at(1), Some(Cursor::at_paragraph(1)));
+        let (fraction, left) = b.progress(0., 100);
+        assert!((fraction - 1. / 3.).abs() < 0.001 && left < seconds);
+        assert!(b.start_at(99).is_none());
     }
 
     #[test]

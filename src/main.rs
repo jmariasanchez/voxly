@@ -1,5 +1,7 @@
 mod audio;
+mod cleanup;
 mod desktop;
+mod documents;
 mod engine;
 mod instance;
 mod platform;
@@ -31,6 +33,12 @@ enum Command {
     /// Speak text, or read UTF-8 from stdin. Does not require the desktop app.
     Say {
         text: Option<String>,
+        /// Read a local PDF, EPUB, HTML, Markdown or text document instead of stdin.
+        #[arg(long, conflicts_with = "text")]
+        file: Option<PathBuf>,
+        /// Skip web boilerplate, addresses, citations and repeated page headers.
+        #[arg(long)]
+        clean: bool,
         /// Save a new WAV instead of playing it.
         #[arg(short, long)]
         output: Option<PathBuf>,
@@ -46,6 +54,12 @@ enum Command {
         /// Report time to first audio and total time as JSON on stderr.
         #[arg(long, requires = "output")]
         metrics: bool,
+    },
+    /// Preview local document extraction on stdout without speaking or downloading a model.
+    Extract {
+        path: PathBuf,
+        #[arg(long)]
+        clean: bool,
     },
     /// Show model IDs, licenses, and voices.
     Models,
@@ -65,6 +79,8 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Some(Command::Say {
             text,
+            file,
+            clean,
             output,
             speed,
             model,
@@ -83,9 +99,10 @@ fn main() -> Result<()> {
                     .position(|v| v.eq_ignore_ascii_case(&name))
                     .context("Unknown voice. See vox models")?,
             };
-            let text = match text {
-                Some(text) => text,
-                None => {
+            let text = match (file, text) {
+                (Some(path), _) => documents::open(&path)?,
+                (_, Some(text)) => text,
+                _ => {
                     let mut text = String::new();
                     io::stdin()
                         .take(audio::MAX_BYTES as u64 + 1)
@@ -94,7 +111,7 @@ fn main() -> Result<()> {
                 }
             };
             let request = audio::Request {
-                text,
+                text: documents::for_reading(text, clean)?,
                 model,
                 voice,
                 speed,
@@ -126,6 +143,10 @@ fn main() -> Result<()> {
                 eprintln!("VOX_METRICS {timing}");
             }
             eprintln!("{seconds:.2} s of audio");
+        }
+        Some(Command::Extract { path, clean }) => {
+            let text = documents::for_reading(documents::open(&path)?, clean)?;
+            io::Write::write_all(&mut io::stdout().lock(), text.as_bytes())?;
         }
         Some(Command::Models) => {
             for model in engine::MODELS {

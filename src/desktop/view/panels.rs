@@ -265,12 +265,14 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
     }
     playback = playback
         .child(command("Read aloud", "Enter"))
+        .child(command("Bookmark sentence", "B"))
         .child(command("Rewind 15 seconds", "J"))
         .child(command("Previous / next paragraph", "[ / ]"))
         .child(binding("Stop playback", keycap(p, "Esc")));
     let files = column()
         .child(command("Read along / draft", "L"))
-        .child(command("Open text", "O"))
+        .child(command("Library", "U"))
+        .child(command("Open file", "O"))
         .child(command("Export WAV", "S"))
         .child(command("Settings", ","))
         .child(command("Close window", "W"))

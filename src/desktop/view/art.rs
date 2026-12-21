@@ -12,6 +12,7 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    BOOKMARK: "M6 21V4q0-1 1-1h10q1 0 1 1v17l-6-4z",
     DRAFT: "M14 6l4 4M4 20l5-1L21 7l-4-4L5 15z",
     FOLLOW: "M12 2v4m0 12v4M2 12h4m12 0h4M4 12a8 8 0 1 1 16 0a8 8 0 1 1-16 0M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0",
     PREVIOUS: "M5 5v14M19 5L9 12l10 7z",

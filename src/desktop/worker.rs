@@ -19,6 +19,8 @@ pub(super) struct Job {
     pub capture: Option<Action>,
     pub local: Option<PathBuf>,
     pub track: bool,
+    pub clean: bool,
+    pub sentence: usize,
     pub replay: Option<Arc<Mutex<crate::engine::Replay>>>,
 }
 
@@ -31,6 +33,8 @@ pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
             capture,
             local,
             track,
+            clean,
+            sentence,
             mut replay,
         } in receive
         {
@@ -44,16 +48,25 @@ pub(super) fn spawn(app: AppHandle<State>) -> Sender<Job> {
                     Some(Action::Clipboard) => request.text = platform::clipboard()?,
                     _ => (),
                 }
-                if track && !token.stopped() && request.text.len() <= audio::MAX_BYTES {
+                request.text = crate::documents::for_reading(request.text, clean)?;
+                if track && !token.stopped() {
                     let dictionary = Arc::new(crate::prepare::Dictionary::load()?);
                     let _ = token.dictionary.set(dictionary.clone());
                     let mut book = super::Book::new(&request, local.clone(), dictionary);
+                    if sentence > 0 {
+                        let cursor = book.start_at(sentence).ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "Saved sentence unavailable. Restart this book instead."
+                            )
+                        })?;
+                        let _ = token.initial.set(cursor);
+                    }
                     replay = Some(book.replay.clone());
                     let token = token.clone();
                     app.update(move |s, _| {
                         if s.current(&token) {
                             // Captures from other apps are private until explicitly revealed.
-                            book.visible = s.source == "Reader";
+                            book.visible = matches!(s.source, "Reader" | "Library");
                             s.book = Some(book);
                         }
                     });

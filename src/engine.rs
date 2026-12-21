@@ -1,4 +1,6 @@
 mod sentences;
+mod timing;
+pub use timing::Highlight;
 
 use crate::{prepare::Dictionary, quality};
 use anyhow::{Context, Result, ensure};
@@ -322,11 +324,6 @@ pub enum Message<'a> {
     Highlight(Cursor, Highlight),
 }
 
-pub struct Highlight {
-    pub text: Arc<str>,
-    pub range: std::ops::Range<usize>,
-}
-
 /// Coordinates in the original document, not offsets into expanded speech.
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Cursor {
@@ -365,24 +362,11 @@ pub fn paragraphs(text: &str) -> impl Iterator<Item = &str> {
     text.split("\n\n").filter(|s| !s.trim().is_empty())
 }
 
-// Desktop and index use the same sentence start coordinates. Exports and
-// standalone synthesis still give Phonon a whole window of context.
-fn lines(text: &str, tracked: bool) -> impl Iterator<Item = &str> {
-    let mut sentences = sentences::sentences(text);
-    let mut window = Some(text);
-    std::iter::from_fn(move || {
-        if tracked {
-            sentences.next()
-        } else {
-            window.take()
-        }
-    })
-}
-
 #[derive(Default)]
 pub struct Transcript {
     text: String,
-    rows: Vec<(Cursor, usize)>,
+    // Sentence start cursor, end byte offset, cumulative word count.
+    rows: Vec<(Cursor, usize, usize)>,
 }
 
 impl Transcript {
@@ -391,6 +375,7 @@ impl Transcript {
     pub fn new(text: &str, dictionary: &Dictionary, stopped: impl Fn() -> bool) -> Self {
         let mut script = Self::default();
         let mut cleaner = dictionary.stream();
+        let mut words = 0;
         for (paragraph, block) in paragraphs(text).enumerate() {
             for (passage, window) in passages(block).enumerate() {
                 if stopped() {
@@ -406,7 +391,8 @@ impl Transcript {
                             phrase: 0,
                         };
                         script.text.push_str(line);
-                        script.rows.push((cursor, script.text.len()));
+                        words += line.split_whitespace().count();
+                        script.rows.push((cursor, script.text.len(), words));
                     }
                 }
             }
@@ -419,7 +405,7 @@ impl Transcript {
     }
 
     pub fn row(&self, index: usize) -> Option<(Cursor, &str)> {
-        let &(cursor, end) = self.rows.get(index)?;
+        let &(cursor, end, _) = self.rows.get(index)?;
         let start = if index == 0 {
             0
         } else {
@@ -433,7 +419,11 @@ impl Transcript {
             phrase: 0,
             ..cursor
         };
-        self.rows.partition_point(|(start, _)| *start < line)
+        self.rows.partition_point(|(start, ..)| *start < line)
+    }
+
+    pub fn words_before(&self, row: usize) -> usize {
+        if row == 0 { 0 } else { self.rows[row - 1].2 }
     }
 }
 
@@ -661,7 +651,7 @@ impl Engine {
                     progress(Message::Language(notice));
                     previous_notice = notice;
                 }
-                for (sentence, line) in lines(&clean, tracking).enumerate() {
+                for (sentence, line) in sentences::sentences(&clean).enumerate() {
                     if (p, w, sentence) < (start.paragraph, start.passage, start.sentence) {
                         continue;
                     }
@@ -695,18 +685,6 @@ impl Engine {
                             audio(rate, &vec![0.; rate as usize * 15 / 100])?;
                             pause = false;
                         }
-                        if tracking && part.len() != normalized.len() {
-                            progress(Message::Highlight(
-                                cursor,
-                                Highlight {
-                                    text: shared
-                                        .get_or_insert_with(|| Arc::<str>::from(normalized))
-                                        .clone(),
-                                    range: offset..offset + part.len(),
-                                },
-                            ));
-                        }
-                        progress(Message::Phrase(cursor));
                         if tracking {
                             let key = Sha256::new()
                                 .chain_update(model.id)
@@ -715,40 +693,52 @@ impl Engine {
                                 .chain_update(part)
                                 .finalize()
                                 .into();
-                            if let Some(record) = self
+                            let cached = self
                                 .replay
                                 .phrases
                                 .iter()
-                                .find(|r| r.cursor == cursor && r.key == key)
-                            {
-                                for block in &record.blocks {
-                                    check(&cancelled)?;
-                                    audio(rate, block)?;
-                                }
-                            } else {
-                                let mut record = Recorded {
-                                    cursor,
-                                    key,
-                                    blocks: Vec::new(),
-                                    len: 0,
-                                };
+                                .find(|r| r.cursor == cursor && r.key == key);
+                            let mut generated = Recorded {
+                                cursor,
+                                key,
+                                blocks: Vec::new(),
+                                len: 0,
+                            };
+                            if cached.is_none() {
                                 speak_part(
                                     &self.workers,
                                     current,
                                     part,
                                     &mut |rate, pcm| {
-                                        audio(rate, pcm)?;
-                                        record.len += pcm.len();
-                                        if record.len <= Replay::LIMIT {
-                                            record.blocks.push(pcm.to_vec());
-                                        }
-                                        Ok(())
+                                        generated.len += pcm.len();
+                                        generated.blocks.push(pcm.to_vec());
+                                        // Keep reporting the previous phrase's playback while decoding.
+                                        audio(rate, &[])
                                     },
                                     &cancelled,
                                 )?;
-                                self.replay.insert(record);
+                            }
+                            let record = cached.unwrap_or(&generated);
+                            let text = shared.get_or_insert_with(|| Arc::<str>::from(normalized));
+                            progress(Message::Highlight(
+                                cursor,
+                                Highlight::align(
+                                    text.clone(),
+                                    offset..offset + part.len(),
+                                    rate,
+                                    record,
+                                ),
+                            ));
+                            progress(Message::Phrase(cursor));
+                            for block in &record.blocks {
+                                check(&cancelled)?;
+                                audio(rate, block)?;
+                            }
+                            if cached.is_none() {
+                                self.replay.insert(generated);
                             }
                         } else {
+                            progress(Message::Phrase(cursor));
                             speak_part(&self.workers, current, part, &mut audio, &cancelled)?;
                         }
                         spoken = true;

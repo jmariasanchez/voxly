@@ -26,19 +26,19 @@ fn sentence(s: &State, index: usize, p: Palette) -> El {
     let current = book.current_line(s.elapsed) == index;
     let mut words = line;
     let mut range = 0..line.len();
-    if current && let Some(mark) = book.highlights.get(&book.cursor(s.elapsed)) {
-        words = &mark.text;
-        range = mark.range.clone();
+    if current && let Some((spoken, word)) = book.word(s.elapsed) {
+        words = spoken;
+        range = word;
     }
     let mut body = text(words.to_owned())
         .font(TextStyle::new(size, 430.).lh(size * 1.55))
-        .color(p.muted)
+        .color(if current { p.ink } else { p.muted })
         .wrap()
         .min_w(0.)
         .grow(1.);
     if current {
         body = body.text_highlight(
-            TextHighlight::new(range, p.tint)
+            TextHighlight::new(range, p.signal.alpha(0.28))
                 .key("spoken")
                 .color(p.ink)
                 .pad(3.)
@@ -78,6 +78,7 @@ fn sentence(s: &State, index: usize, p: Palette) -> El {
 pub(super) fn panel(s: &State, book: &Book, p: Palette) -> El {
     let index = book.current_line(s.elapsed);
     let count = book.script.len();
+    let (fraction, remaining) = book.progress(s.elapsed, s.prefs.speed);
     let title = if book.follow {
         "Following"
     } else {
@@ -90,7 +91,7 @@ pub(super) fn panel(s: &State, book: &Book, p: Palette) -> El {
         .help(if book.follow {
             "Turn off automatic scrolling"
         } else {
-            "Return to the current phrase"
+            "Return to the current word"
         })
         .child(icon(&FOLLOW, 16.).color(p.signal))
         .child(label(title, 13., p.ink))
@@ -100,14 +101,36 @@ pub(super) fn panel(s: &State, book: &Book, p: Palette) -> El {
                 s.reveal_phrase(tx);
             }
         });
-    let toolbar = row()
-        .w_full()
-        .center_y()
-        .gap(14.)
-        .child(toggle(p, true))
+    let mut toolbar = row().w_full().center_y().gap(8.).child(toggle(p, true));
+    if s.can_bookmark() {
+        let marked = s
+            .shelf
+            .saved
+            .iter()
+            .any(|b| b.marks.contains(&index) && b.text == book.text);
+        let name = if marked {
+            "Bookmarked in Library"
+        } else {
+            "Save this book and bookmark the current sentence"
+        };
+        toolbar = toolbar.child(
+            p.target("bookmark", name)
+                .help(name)
+                .checked(marked)
+                .disabled(marked)
+                .fill(if marked { p.tint } else { p.wash })
+                .child(icon(if marked { &CHECK } else { &BOOKMARK }, 16.).color(p.signal))
+                .on_press(|s: &mut State| s.save_book(true)),
+        );
+    }
+    let toolbar = toolbar
         .child(spacer())
         .child(label(
-            format!("Sentence {} of {count}", index + 1),
+            format!(
+                "{} / {count}  ·  ≈ {} left",
+                index + 1,
+                clock(remaining.ceil())
+            ),
             12.,
             p.muted,
         ))
@@ -160,11 +183,11 @@ pub(super) fn panel(s: &State, book: &Book, p: Palette) -> El {
         .gap(9.)
         .child(toolbar)
         .child(
-            row().w_full().h(2.).fill(p.line).child(
-                el().h(2.)
-                    .w_frac((index + 1) as f32 / count as f32)
-                    .fill(p.signal),
-            ),
+            row()
+                .w_full()
+                .h(2.)
+                .fill(p.line)
+                .child(el().h(2.).w_frac(fraction).fill(p.signal)),
         )
         .child(viewport)
 }

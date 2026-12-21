@@ -29,6 +29,8 @@ pub struct Control {
     sink: OnceLock<Arc<Sink>>,
     pub seek: Seek,
     pub dictionary: OnceLock<Arc<Dictionary>>,
+    pub initial: OnceLock<Cursor>,
+    position: Arc<AtomicU64>,
     pub speed: AtomicU16,
 }
 
@@ -40,6 +42,10 @@ pub struct Seek {
 }
 
 impl Control {
+    pub fn rendered_ms(&self) -> u64 {
+        self.position.load(Ordering::Relaxed) >> 32
+    }
+
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
         if let Some(sink) = self.sink.get() {
@@ -204,7 +210,7 @@ impl Player {
             sink,
             _stream: stream,
             failed,
-            position: Arc::default(),
+            position: control.position.clone(),
             reported: 0,
             lookahead: 0.45,
         })
@@ -213,6 +219,22 @@ impl Player {
     fn append(&self, rate: u32, start: f64, data: &[f32]) {
         self.sink
             .append(metered_source(rate, start, data, self.position.clone()));
+    }
+
+    fn report(&mut self, emit: &impl Fn(Event)) -> Result<()> {
+        ensure!(
+            !self.failed.load(Ordering::Acquire),
+            "Audio device disconnected"
+        );
+        let position = self.position.load(Ordering::Relaxed);
+        if position != self.reported && !self.sink.is_paused() {
+            self.reported = position;
+            emit(Event::Audio {
+                seconds: (position >> 32) as f64 / 1000.,
+                level: f32::from_bits(position as u32),
+            });
+        }
+        Ok(())
     }
 
     // None drains the sink. Otherwise throttle by seconds rather than block count:
@@ -227,22 +249,12 @@ impl Player {
         let mut adjust = true;
         loop {
             ensure!(!control.stopped(), "Stopped");
-            ensure!(
-                !self.failed.load(Ordering::Acquire),
-                "Audio device disconnected"
-            );
-            let position = self.position.load(Ordering::Relaxed);
+            let previous = self.reported;
+            self.report(emit)?;
             let paused = self.sink.is_paused();
-            let seconds = (position >> 32) as f64 / 1000.;
-            if paused || position != self.reported {
+            let seconds = (self.reported >> 32) as f64 / 1000.;
+            if paused || previous != self.reported {
                 last_progress = Instant::now();
-            }
-            if position != self.reported && !paused {
-                self.reported = position;
-                emit(Event::Audio {
-                    seconds,
-                    level: f32::from_bits(position as u32),
-                });
             }
             if !paused {
                 if let Some(end) = queued {
@@ -400,7 +412,7 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
             "File already exists. Choose a new filename"
         );
     }
-    let mut out = None;
+    let mut out: Option<Output> = None;
     let marker = Cell::new(None);
     let _ = req
         .control
@@ -411,7 +423,12 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
         req.voice,
         Reading {
             text: req.text.trim(),
-            start: req.control.seek.cursor,
+            start: req
+                .control
+                .initial
+                .get()
+                .copied()
+                .unwrap_or(req.control.seek.cursor),
             dictionary: req.control.dictionary.get().map(Arc::as_ref),
         },
         |message| match message {
@@ -420,14 +437,16 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
             crate::engine::Message::Highlight(cursor, range) => {
                 emit(Event::Highlight(cursor, range))
             }
-            crate::engine::Message::Phrase(cursor) => {
-                if req.control.dictionary.get().is_some() {
-                    marker.set(Some(cursor));
-                }
-            }
+            crate::engine::Message::Phrase(cursor) => marker.set(Some(cursor)),
         },
         |rate, samples| {
             if samples.is_empty() {
+                if let Some(output) = &mut out
+                    && let Destination::Device(player) = &mut output.destination
+                {
+                    // Nothing to enqueue yet. Throttling here delays the next phrase.
+                    player.report(&emit)?;
+                }
                 return Ok(());
             }
             if out.is_none() {
@@ -460,6 +479,49 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracked_and_exported_speech_share_the_same_phrase_plan() -> Result<()> {
+        let text = "First sentence. A second one!\n\nAnd a third.";
+        let script = crate::engine::Transcript::new(text, &Dictionary::default(), || false);
+        assert_eq!(script.len(), 3);
+        if std::env::var_os("VOX_TEST_PHONON").is_none() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let mut engine = Engine::default();
+        for tracked in [false, true] {
+            let control = Control::default();
+            if tracked {
+                let _ = control.dictionary.set(Arc::default());
+            }
+            let request = Request {
+                text: text.to_owned(),
+                model: 0,
+                voice: 0,
+                speed: 140,
+                output: Some(dir.path().join(format!("{tracked}.wav"))),
+                control: Arc::new(control),
+            };
+            let index = Cell::new(0);
+            let cues = Cell::new(0);
+            run(&mut engine, &request, |event| match event {
+                Event::Phrase { cursor, speed, .. } => {
+                    assert_eq!(cursor, script.row(index.get()).unwrap().0);
+                    assert_eq!(speed, 140);
+                    index.set(index.get() + 1);
+                }
+                Event::Highlight(_, mark) => {
+                    assert_ne!(mark.word(0.), mark.word(mark.duration));
+                    cues.set(cues.get() + 1);
+                }
+                _ => (),
+            })?;
+            assert_eq!(index.get(), script.len());
+            assert_eq!(cues.get(), if tracked { 3 } else { 0 });
+        }
+        Ok(())
+    }
 
     #[test]
     fn seek_preserves_the_audio_suffix_across_speed_changes() -> Result<()> {

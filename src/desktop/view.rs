@@ -1,5 +1,6 @@
 mod art;
 mod panels;
+mod shelf;
 mod transcript;
 
 use super::*;
@@ -205,15 +206,36 @@ fn header(s: &State, p: Palette) -> El {
         .radius(11.)
         .fill(p.wash)
         .child(
-            p.segment("reader", "Reader", Some(&READER), !s.voices && !s.settings)
-                .on_press(|s: &mut State| {
-                    s.voices = false;
-                    s.settings = false;
-                }),
+            p.segment(
+                "reader",
+                "Reader",
+                Some(&READER),
+                !s.voices && !s.settings && !s.show_shelf,
+            )
+            .on_press(|s: &mut State| {
+                s.show_shelf = false;
+                s.voices = false;
+                s.settings = false;
+            }),
+        )
+        .child(
+            p.segment(
+                "library",
+                "Library",
+                Some(&SAMPLE_ICON),
+                s.show_shelf && !s.settings,
+            )
+            .help("Saved readings, bookmarks, queue and sleep timer")
+            .on_press(|s: &mut State| {
+                s.show_shelf = true;
+                s.voices = false;
+                s.settings = false;
+            }),
         )
         .child(
             p.segment("voices", "Voices", Some(&SOUND), s.voices && !s.settings)
                 .on_press(|s: &mut State| {
+                    s.show_shelf = false;
                     s.voices = true;
                     s.settings = false;
                 }),
@@ -273,8 +295,18 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
     let empty = s.editor.text.is_empty();
     let count = s.editor.text.split_whitespace().count();
     let mut top = row().w_full().center_y().gap(3.).child(
-        p.command("file", "Open text", &FOLDER, State::import)
-            .help("Open or drop a .txt or .md file"),
+        p.command(
+            "file",
+            if s.importing {
+                "Opening…"
+            } else {
+                "Open file"
+            },
+            &FOLDER,
+            State::import,
+        )
+        .disabled(s.importing)
+        .help("Open or drop a PDF, EPUB, HTML, TXT or Markdown file"),
     );
     if empty {
         top = top.child(p.command("sample", "Try sample", &SAMPLE_ICON, |s, _| {
@@ -293,9 +325,17 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
     }
     if s.reading().is_some() {
         top = top.child(transcript::toggle(p, false));
+    } else {
+        top = top.child(p.target("clean", "Article cleanup")
+            .checked(s.prefs.clean)
+            .role("switch")
+            .help("Skip menus, URLs, numeric citations and repeated page headers on future readings and exports. Your draft stays unchanged.")
+            .fill(if s.prefs.clean { p.tint } else { p.wash })
+            .child(label(if s.prefs.clean { "Cleanup on" } else { "Cleanup off" }, 13., p.ink))
+            .on_press(|s: &mut State| { s.prefs.clean = !s.prefs.clean; s.save(); }));
     }
     top = top.child(spacer());
-    if count > 0 {
+    if count > 0 && !compact {
         let estimate = (count as f64 * 60. / (185. * s.prefs.speed as f64 / 100.)).ceil();
         top = top
             .child(
@@ -346,7 +386,7 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
             .gap(12.)
             .fill(p.paper)
             .child(icon(&FOLDER, 40.).color(p.signal))
-            .child(typeface("Drop to open text", 20., 600., p.ink));
+            .child(typeface("Drop to open document", 20., 600., p.ink));
         if !empty {
             hint = hint.child(label("Undo to restore the current draft.", 13., p.muted));
         }
@@ -391,12 +431,19 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
                         p.muted,
                     )),
             );
-        body = body.child(welcome);
+        body = body.child(
+            welcome.child(
+                p.target("paste-article", "Paste article")
+                    .help("Extract the article from copied browser content and remove web clutter")
+                    .child(label("Paste article", 13., p.signal))
+                    .on_press(State::paste_article),
+            ),
+        );
     }
     col()
         .key("sheet")
         .accepts_drag(|_: &State, paths| paths.len() == 1)
-        .accepts_extensions(&["txt", "md"])
+        .accepts_extensions(DOCUMENTS)
         .on_drop_hover(|s: &mut State, over, _| s.dropping = over)
         .on_drop_files(|s: &mut State, paths, tx| {
             if let [path] = paths {
@@ -407,7 +454,7 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
             }
         })
         .on_drop_rejected(|s: &mut State, _, _| {
-            s.problem("Drop one .txt or .md file at a time.".into())
+            s.problem("Drop one PDF, EPUB, HTML, TXT or Markdown file.".into())
         })
         .w_full()
         .grow(1.)
@@ -685,7 +732,13 @@ fn footer(s: &State, p: Palette, compact: bool) -> El {
         )
         .child(label(message, 12., p.muted).max_lines(1))
         .child(spacer());
-    if s.shortcuts_unavailable {
+    if let Some(minutes) = s.shelf.remaining() {
+        bar = bar.child(
+            p.target("cancel-sleep", "Cancel sleep timer")
+                .child(label(format!("Sleep in {minutes} min  ×"), 13., p.signal))
+                .on_press(|s: &mut State| s.sleep_minutes(0)),
+        );
+    } else if s.shortcuts_unavailable {
         bar = bar.child(
             p.target("shortcut-help", "Shortcut help")
                 .child(label("Shortcut setup", 12., p.muted))
@@ -725,12 +778,14 @@ pub(super) fn reader(s: &State, cx: &mut Cx<State>) -> El {
         content = content.child(panels::settings(s, p, compact));
     } else if s.voices {
         content = content.child(panels::voices(s, p, compact));
+    } else if s.show_shelf {
+        content = content.child(shelf::panel(s, p, compact));
     } else if let Some(book) = s.reading().filter(|book| book.visible) {
         content = content.child(transcript::panel(s, book, p));
     } else {
         content = content.child(editor(s, p, compact));
     }
-    if (!s.voices && !s.settings) || s.active.is_some() {
+    if (!s.voices && !s.settings && !s.show_shelf) || s.active.is_some() {
         content = content.child(transport(s, p, compact, cx.system_reduced_motion()));
     }
     content = content.child(rule(p)).child(footer(s, p, compact));
@@ -741,7 +796,7 @@ pub(super) fn reader(s: &State, cx: &mut Cx<State>) -> El {
         .center()
         .fill(p.base)
         .child(content);
-    if !s.settings && !s.voices && !s.read_along() && s.editor.text.is_empty() {
+    if !s.settings && !s.voices && !s.show_shelf && !s.read_along() && s.editor.text.is_empty() {
         window.on_paste(State::insert_paste)
     } else {
         window

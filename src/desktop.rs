@@ -2,6 +2,7 @@
 mod interaction_tests;
 mod preferences;
 mod reading;
+mod shelf;
 mod tray;
 mod view;
 mod worker;
@@ -20,11 +21,11 @@ use rune::{
     ScreenEdge, TextEdit, Tx,
 };
 use std::{
-    io::Read,
     path::PathBuf,
     sync::{Arc, mpsc::Sender},
 };
 
+const DOCUMENTS: &[&str] = &["txt", "md", "html", "htm", "pdf", "epub"];
 const APP_ID: &str = "dev.jmariasanchez.vox";
 const SAMPLE: &str = "Some words sound different when you hear them aloud.\n\nTry a paragraph from a book, a draft you’re working on, or a message you want to listen to while you make coffee.";
 
@@ -51,6 +52,9 @@ struct Hud {
 #[derive(Default)]
 pub struct State {
     book: Option<Book>,
+    shelf: shelf::Shelf,
+    show_shelf: bool,
+    importing: bool,
     editor: TextEdit,
     window_focused: bool,
     prefs: Preferences,
@@ -172,6 +176,7 @@ impl State {
             Some(Action::Selection)
                 if self.window_focused
                     && !self.read_along()
+                    && !self.show_shelf
                     && !self.voices
                     && !self.settings
                     && self.editor.focused
@@ -186,8 +191,14 @@ impl State {
         if capture.is_none() && text.trim().is_empty() {
             return self.problem("Type something or paste text into the reader first.".into());
         }
-        self.source = source;
-        self.dispatch(text, capture, output, None);
+        self.shelf_interrupt();
+        self.dispatch(source, text, capture, output, None, 0);
+    }
+    fn start_saved(&mut self, text: String, sentence: usize) {
+        self.show_shelf = false;
+        self.settings = false;
+        self.voices = false;
+        self.dispatch("Library", text, None, None, None, sentence);
     }
     fn preview_voice(&mut self, model: usize, voice: usize) {
         if self.export && self.active.is_some() {
@@ -196,22 +207,27 @@ impl State {
         if self.preview == Some((model, voice)) {
             return self.stop();
         }
-        self.source = "Voice preview";
+        self.shelf_interrupt();
         self.dispatch(
+            "Voice preview",
             "Some words sound different when you hear them aloud.".into(),
             None,
             None,
             Some((model, voice)),
+            0,
         );
     }
     fn dispatch(
         &mut self,
+        source: &'static str,
         text: String,
         capture: Option<Action>,
         output: Option<PathBuf>,
         preview: Option<(usize, usize)>,
+        sentence: usize,
     ) {
         self.stop();
+        self.source = source;
         self.book = None;
         self.preview = preview;
         let (model, voice) = preview.unwrap_or((self.prefs.model, self.prefs.voice));
@@ -227,6 +243,8 @@ impl State {
             speed: self.prefs.speed,
         };
         let job = worker::Job {
+            sentence,
+            clean: self.prefs.clean && preview.is_none() && source != "Library",
             track: preview.is_none() && request.output.is_none(),
             replay: None,
             request,
@@ -316,10 +334,17 @@ impl State {
         self.update_hud();
         match result {
             Ok(seconds) => {
+                if self.book.is_some() {
+                    self.shelf_finished();
+                    if self.active.is_some() {
+                        return;
+                    }
+                }
                 self.elapsed = seconds + self.book.take().map_or(0., |b| b.base);
                 self.status = if self.export { "WAV saved" } else { "Finished" }.into();
             }
             Err(e) => {
+                self.shelf_checkpoint();
                 self.status = "Interrupted".into();
                 self.problem(format!("{e:#}"));
             }
@@ -328,6 +353,7 @@ impl State {
     fn stop(&mut self) {
         if let Some(control) = self.active.take() {
             control.stop();
+            self.shelf_checkpoint();
             self.preview = None;
             self.phase = Phase::Idle;
             self.status = "Stopped".into();
@@ -384,10 +410,10 @@ impl State {
     }
     fn import(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: "Open text".into(),
+            title: "Open document".into(),
             ..Default::default()
         }
-        .filter("Text files", &["txt", "md"]);
+        .filter("Documents", DOCUMENTS);
         tx.open_file(options, |s: &mut Self, result, _| match result {
             Ok(Some(path)) => s.open_text(&path),
             Ok(None) => (),
@@ -395,22 +421,58 @@ impl State {
         });
     }
     fn open_text(&mut self, path: &std::path::Path) {
-        if !path.is_file() {
-            return self.problem("Choose a regular text file.".into());
+        let path = path.to_owned();
+        self.load_document(move || crate::documents::open(&path));
+    }
+    fn paste_article(&mut self, tx: &mut Tx) {
+        tx.read_clipboard(|s: &mut State, content, _| {
+            if !s.editor.text.is_empty() {
+                return;
+            }
+            let plain = content.text().to_owned();
+            let html = content.html().map(str::to_owned);
+            s.load_document(move || {
+                let text = html
+                    .as_deref()
+                    .and_then(|v| crate::documents::article(v).ok())
+                    .unwrap_or(plain);
+                crate::documents::for_reading(text, true)
+            });
+        });
+    }
+    fn load_document(&mut self, read: impl FnOnce() -> Result<String> + Send + 'static) {
+        if self.importing {
+            return;
         }
-        let mut value = String::new();
-        match std::fs::File::open(path).and_then(|f| {
-            f.take(crate::audio::MAX_BYTES as u64 + 1)
-                .read_to_string(&mut value)
-        }) {
-            Ok(n) if n > crate::audio::MAX_BYTES => self.problem(crate::audio::TOO_LONG.into()),
-            Ok(_) if value.trim().is_empty() => self.problem("This file contains no text.".into()),
-            Ok(_) => {
+        let Some(handle) = self.handle.clone() else {
+            return self.apply_document(read());
+        };
+        self.importing = true;
+        let before = self.editor.text.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Cannot decode this document")));
+            handle.update(move |s, _| {
+                s.importing = false;
+                if before == s.editor.text {
+                    s.apply_document(result);
+                } else {
+                    s.problem(
+                        "Draft changed during import. Open the document again to replace it."
+                            .into(),
+                    );
+                }
+            });
+        });
+    }
+    fn apply_document(&mut self, result: Result<String>) {
+        match result {
+            Ok(value) => {
                 self.editor.set_selection(0, self.editor.text.len());
                 self.editor.insert(&value);
                 self.reset_message();
             }
-            Err(e) => self.problem(format!("Cannot open UTF-8 file: {e}")),
+            Err(e) => self.problem(format!("Cannot open document: {e}")),
         }
     }
     fn choose_folder(&mut self, tx: &mut Tx, voice: usize) {
@@ -464,11 +526,17 @@ impl State {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let reader = !s.voices && !s.settings;
+    let reader = !s.voices && !s.settings && !s.show_shelf;
     match ev.key {
         Key::Command('q') => tx.quit(),
         Key::Command('w') => tx.close_window(),
         Key::Command(',') => s.settings = !s.settings,
+        Key::Command('u') => {
+            s.settings = false;
+            s.voices = false;
+            s.show_shelf = !s.show_shelf;
+        }
+        Key::Command('b') if reader && s.read_along() && s.can_bookmark() => s.save_book(true),
         Key::Text(ref text)
             if reader
                 && !s.read_along()
@@ -489,6 +557,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(']') if s.book.is_some() => s.navigate(Move::Next),
         Key::Enter if ev.mods.cmd && reader => s.play(),
         Key::Escape if s.settings => s.settings = false,
+        Key::Escape if s.show_shelf => s.show_shelf = false,
         Key::Escape if s.preview.is_some() => s.stop(),
         Key::Escape if s.voices => s.voices = false,
         Key::Escape if s.active.is_some() => s.stop(),
@@ -508,7 +577,7 @@ fn spec() -> AppSpec<State> {
                 s.shortcuts_unavailable = true;
                 return true;
             }
-            false
+            s.shelf_tick()
         }),
         ..AppSpec::new("Vox", (780., 650.), State::default, view::reader)
     }
@@ -555,6 +624,10 @@ pub fn run() -> Result<()> {
     match Preferences::load() {
         Ok(prefs) => state.prefs = prefs,
         Err(e) => state.problem(format!("Using defaults: {e}")),
+    }
+    match shelf::Shelf::load() {
+        Ok(library) => state.shelf = library,
+        Err(e) => state.problem(format!("Cannot open saved readings: {e}")),
     }
     let _tray = tray::create(handle).map_err(|err| eprintln!("Tray unavailable: {err}"));
     app.with_state(state).try_run().map_err(anyhow::Error::msg)

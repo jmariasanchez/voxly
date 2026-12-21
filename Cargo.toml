@@ -18,8 +18,12 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 hound = "3.5"
 libsonic = "0.1.1"
+pdf_oxide = { version = "0.3", default-features = false }
+percent-encoding = "2"
 ptts = { version = "=0.10.0", features = ["hf"] }
 rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
+roxmltree = "0.21"
+scraper = { version = "0.25", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -27,6 +31,7 @@ tempfile = "3"
 ureq = "3"
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "native-file-dialog", "png", "svg", "wayland-csd-frame", "wayland-csd-title", "x11"] }
 whatlang = { version = "0.18.0", default-features = false }
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWorkspace", "NSRunningApplication", "libc"] }
