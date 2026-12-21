@@ -13,7 +13,7 @@ case "$prefix" in
 esac
 # Reject characters requiring extra desktop Exec escaping.
 case "$prefix" in
-    *'%'*|*'"'*|*'$'*|*'`'*|*'\'*|*'
+    *'%'*|*'"'*|*'$'*|*'`'*|*\\*|*'
 '*) echo 'Unsupported desktop entry path' >&2; exit 1 ;;
 esac
 [ -f "$bin" ] && [ -x "$bin" ] || { echo "Not executable: $bin" >&2; exit 1; }

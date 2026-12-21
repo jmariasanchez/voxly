@@ -1,11 +1,7 @@
 { pkgs ? import <nixpkgs> {} }:
-let
-  runtime = with pkgs; [
-    alsa-lib libxkbcommon wayland libX11 libXcursor libXi libXrandr libxcb
-    vulkan-loader libGL
-  ];
+let deps = import ./packaging/linux-deps.nix pkgs;
 in pkgs.mkShell {
-  nativeBuildInputs = with pkgs; [ cargo rustc rustfmt clippy pkg-config cmake git wl-clipboard xclip ];
-  buildInputs = runtime;
-  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtime;
+  nativeBuildInputs = (with pkgs; [ cargo rustc rustfmt clippy pkg-config cmake git ]) ++ deps.tools;
+  buildInputs = deps.libraries;
+  LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath deps.libraries;
 }
