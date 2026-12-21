@@ -21,13 +21,19 @@ Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired 
 
 Start typing or paste directly into the empty reader. You can also drop one UTF-8 `.txt` or `.md` file onto the page or use **Open text**. Markdown is read as plain text. File imports are undoable, and **Undo clear** restores a cleared draft.
 
-**Long reads:** Selections, clipboard text, drafts and stdin support up to **2 MiB of UTF-8 text** per request. Vox prepares one passage at a time, preferring sentence and paragraph breaks. Playback starts without waiting for the whole document, and Pause, Resume and Stop control the entire reading. For very long exports, split the document before the WAV reaches 4 GiB (about 24 hours of audio).
+**Long reads:** Selections, clipboard text, drafts and stdin support up to **2 MiB of UTF-8 text** per request. Desktop playback indexes the text first, then synthesizes one passage at a time. Pause, Resume and Stop control the entire reading. For very long exports, split the document before the WAV reaches 4 GiB (about 24 hours of audio).
 
 The toolbar shows a word count and an estimated listening time at your chosen speed. **Read aloud** and **Export WAV** use the whole draft. The selection shortcut reads only the highlighted portion when the reader has focus. Starting another selection replaces the current playback or export.
 
 <p align="center"><img src="docs/player.png" width="292" alt="Floating player with live waveform, elapsed time, pause and stop"></p>
 
 Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit Vox** ends the process and discards the draft. Vox does not save a reading history.
+
+### Read along
+
+**Read aloud** opens a scrolling view of your draft. Vox highlights the phrase reaching the player, not the next one being generated. Click a sentence to start there. If paused, click a sentence and then **Resume**. Scroll away to browse without interrupting the voice, then click **Follow voice** to return.
+
+Selections and clipboard readings stay hidden until you choose **Read along**. Switch between the transcript and your editable draft with **Cmd + L** on macOS or **Ctrl + L** on Linux. Edits do not change a reading in progress. The transcript reflects text cleanup and pronunciation rules. Long sentences can span several phrases or be split at passage boundaries.
 
 ### Continuing a long read
 
@@ -55,6 +61,7 @@ Vox resumes from the last reported playback position, not the end of the generat
 | Read selection globally | Ctrl + Option + V | Ctrl + Alt + V |
 | Pause or resume globally | Ctrl + Option + Space | Ctrl + Alt + Space |
 | Read, pause or resume in the reader | Cmd + Enter | Ctrl + Enter |
+| Switch between read-along and draft during playback | Cmd + L | Ctrl + L |
 | Rewind 15 seconds | Cmd + J | Ctrl + J |
 | Previous / next paragraph | Cmd + [ / Cmd + ] | Ctrl + [ / Ctrl + ] |
 | Open text | Cmd + O | Ctrl + O |

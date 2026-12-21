@@ -53,9 +53,12 @@ Run the [X11 smoke test](../../README.md#verification) first. In the same enviro
 ```sh
 tests/quality/stress-x11.sh target/release/vox
 tests/quality/resume-x11.sh target/release/vox
+tests/quality/read-along-x11.sh target/release/vox
 ```
 
 Each script starts its own display and PulseAudio null sink. The stress test replaces a long PRIMARY selection ten times, toggles playback, stops, shuts down only the private server, then verifies a fresh read after restart. The resume test disconnects the private sink during playback, empties PRIMARY and verifies that `vox toggle` restores the stream after restart. It exercises paragraph and rewind shortcuts. Inspect the optional `scrot` captures for the elapsed clock and paragraph number. Neither test uses physical headphones or checks Bluetooth routing.
+
+The read-along script checks player and stream liveness. Review its numbered screenshots: clicking jumps to sentence 3, playback advances, scrolling suspends following, and **Follow voice** returns to the highlight. The paused draft should scroll without covering the player. The buoy selection should appear only after Ctrl + L, Ctrl + ] should reveal the lighthouse paragraph, and the final two images should highlight different phrases in a single sentence.
 
 ## Development measurements
 
