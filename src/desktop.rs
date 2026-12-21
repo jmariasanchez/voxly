@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod interaction_tests;
 mod preferences;
 mod tray;
 mod view;
@@ -10,7 +12,7 @@ use crate::{
     platform::{self, Action},
 };
 use anyhow::Result;
-use preferences::Preferences;
+use preferences::{Appearance, Preferences};
 use rune::{
     App, AppHandle, AppSpec, FileDialogOptions, Key, KeyEvent, OverlayHandle, OverlaySpec,
     ScreenEdge, TextEdit, Tx,
@@ -38,7 +40,9 @@ struct Hud {
     app: AppHandle<State>,
     phase: Phase,
     seconds: f64,
-    level: f32,
+    levels: [f32; 32],
+    status: String,
+    appearance: Appearance,
 }
 
 #[derive(Default)]
@@ -47,12 +51,20 @@ pub struct State {
     window_focused: bool,
     prefs: Preferences,
     voices: bool,
+    settings: bool,
+    dropping: bool,
+    cached: bool,
+    playing_model: usize,
+    preview: Option<(usize, usize)>,
+    source: &'static str,
+    cleared: bool,
     phase: Phase,
     status: String,
     error: bool,
+    error_message: String,
     shortcuts_unavailable: bool,
     elapsed: f64,
-    level: f32,
+    levels: [f32; 32],
     handle: Option<AppHandle<Self>>,
     hud: Option<OverlayHandle<Hud>>,
     sender: Option<Sender<worker::Job>>,
@@ -61,6 +73,49 @@ pub struct State {
 }
 
 impl State {
+    fn reset_message(&mut self) {
+        self.cleared = false;
+        self.error = false;
+        if self.phase == Phase::Idle {
+            self.status.clear();
+            self.elapsed = 0.;
+        }
+    }
+    fn clear_text(&mut self) {
+        self.editor.set_selection(0, self.editor.text.len());
+        self.editor.insert("");
+        self.reset_message();
+        self.cleared = true;
+    }
+    fn paste(&mut self, tx: &mut Tx) {
+        tx.read_clipboard(|s: &mut State, content, tx| {
+            s.insert_paste(content.text(), tx);
+        });
+    }
+    fn insert_paste(&mut self, value: &str, tx: &mut Tx) {
+        if value.trim().is_empty() {
+            return self.problem("Copy some text first, then try Paste again.".into());
+        }
+        if value.len() + self.editor.text.len() - self.editor.selected().len()
+            > crate::audio::MAX_BYTES
+        {
+            return self.problem("Paste a shorter passage. The reader holds up to 128 KiB.".into());
+        }
+        self.editor.insert(value);
+        self.reset_message();
+        tx.focus("text", false);
+    }
+    fn toggle_hud(&mut self) {
+        self.prefs.hud = !self.prefs.hud;
+        self.update_hud();
+        if self.prefs.hud
+            && self.active.is_some()
+            && let Some(hud) = &self.hud
+        {
+            hud.show();
+        }
+        self.save();
+    }
     fn save(&mut self) {
         if let Err(err) = self.prefs.save() {
             self.problem(format!("Cannot save preferences: {err}"))
@@ -68,7 +123,7 @@ impl State {
     }
     fn problem(&mut self, message: String) {
         self.error = true;
-        self.status = message;
+        self.error_message = message;
         if let Some(handle) = &self.handle {
             handle.open();
         }
@@ -84,21 +139,29 @@ impl State {
             hud.hide();
             return;
         }
-        let (phase, seconds, level) = (self.phase, self.elapsed, self.level);
+        let (phase, seconds, levels) = (self.phase, self.elapsed, self.levels);
+        let appearance = self.prefs.appearance;
+        let status = self.status.clone();
         hud.update(move |h, _| {
             h.phase = phase;
             h.seconds = seconds;
-            h.level = level;
+            h.levels = levels;
+            h.status = status;
+            h.appearance = appearance;
         });
     }
     fn start(&mut self, mut capture: Option<Action>, output: Option<PathBuf>) {
-        if self.active.is_some() {
-            self.stop();
-        }
+        self.source = match capture {
+            Some(Action::Selection) => "Selection",
+            Some(Action::Clipboard) => "Clipboard",
+            _ if output.is_some() => "WAV export",
+            _ => "Reader",
+        };
         let text = match capture {
             Some(Action::Selection)
                 if self.window_focused
                     && !self.voices
+                    && !self.settings
                     && self.editor.focused
                     && !self.editor.selected().is_empty() =>
             {
@@ -111,8 +174,36 @@ impl State {
         if capture.is_none() && text.trim().is_empty() {
             return self.problem("Type something or paste text into the reader first.".into());
         }
+        self.dispatch(text, capture, output, None);
+    }
+    fn preview_voice(&mut self, model: usize, voice: usize) {
+        if self.export && self.active.is_some() {
+            return;
+        }
+        if self.preview == Some((model, voice)) {
+            return self.stop();
+        }
+        self.source = "Voice preview";
+        self.dispatch(
+            "Some words sound different when you hear them aloud.".into(),
+            None,
+            None,
+            Some((model, voice)),
+        );
+    }
+    fn dispatch(
+        &mut self,
+        text: String,
+        capture: Option<Action>,
+        output: Option<PathBuf>,
+        preview: Option<(usize, usize)>,
+    ) {
+        self.stop();
+        self.preview = preview;
+        let (model, voice) = preview.unwrap_or((self.prefs.model, self.prefs.voice));
+        self.playing_model = model;
         self.elapsed = 0.;
-        self.level = 0.;
+        self.levels.fill(0.);
         self.error = false;
         self.status = "Preparing speech".into();
         self.phase = Phase::Preparing;
@@ -123,8 +214,8 @@ impl State {
             text,
             output,
             control,
-            model: self.prefs.model,
-            voice: self.prefs.voice,
+            model,
+            voice,
             speed: self.prefs.speed,
         };
         let job = worker::Job {
@@ -153,7 +244,11 @@ impl State {
             Event::Status(message) => self.status = message,
             Event::Audio { seconds, level } => {
                 self.elapsed = seconds;
-                self.level = level;
+                if self.playing_model == 0 {
+                    self.cached = true;
+                }
+                self.levels.rotate_left(1);
+                self.levels[31] = level;
                 if self.phase != Phase::Paused {
                     self.phase = if self.export {
                         Phase::Exporting
@@ -173,6 +268,7 @@ impl State {
     }
     fn finish(&mut self, result: Result<f64>) {
         self.active = None;
+        self.preview = None;
         self.phase = Phase::Idle;
         self.update_hud();
         match result {
@@ -186,6 +282,7 @@ impl State {
     fn stop(&mut self) {
         if let Some(control) = self.active.take() {
             control.stop();
+            self.preview = None;
             self.phase = Phase::Idle;
             self.status = "Stopped".into();
             self.update_hud();
@@ -216,6 +313,9 @@ impl State {
         }
     }
     fn export(&mut self, tx: &mut Tx) {
+        if self.editor.text.trim().is_empty() {
+            return self.problem("Add text before exporting audio.".into());
+        }
         let options = FileDialogOptions {
             title: "Export speech".into(),
             file_name: Some("Vox.wav".into()),
@@ -240,24 +340,31 @@ impl State {
         }
         .filter("Text files", &["txt", "md"]);
         tx.open_file(options, |s: &mut Self, result, _| match result {
-            Ok(Some(path)) => {
-                let mut value = String::new();
-                match std::fs::File::open(path).and_then(|f| {
-                    f.take(crate::audio::MAX_BYTES as u64 + 1)
-                        .read_to_string(&mut value)
-                }) {
-                    Ok(n) if n <= crate::audio::MAX_BYTES => {
-                        s.editor = TextEdit::new(value);
-                        s.error = false;
-                        s.status.clear();
-                    }
-                    Ok(_) => s.problem("Choose a text file smaller than 128 KiB".into()),
-                    Err(e) => s.problem(format!("Cannot open UTF-8 file: {e}")),
-                }
-            }
+            Ok(Some(path)) => s.open_text(&path),
             Ok(None) => (),
             Err(e) => s.problem(e.to_string()),
         });
+    }
+    fn open_text(&mut self, path: &std::path::Path) {
+        if !path.is_file() {
+            return self.problem("Choose a regular text file.".into());
+        }
+        let mut value = String::new();
+        match std::fs::File::open(path).and_then(|f| {
+            f.take(crate::audio::MAX_BYTES as u64 + 1)
+                .read_to_string(&mut value)
+        }) {
+            Ok(n) if n > crate::audio::MAX_BYTES => {
+                self.problem("Choose a file up to 128 KiB.".into())
+            }
+            Ok(_) if value.trim().is_empty() => self.problem("This file contains no text.".into()),
+            Ok(_) => {
+                self.editor.set_selection(0, self.editor.text.len());
+                self.editor.insert(&value);
+                self.reset_message();
+            }
+            Err(e) => self.problem(format!("Cannot open UTF-8 file: {e}")),
+        }
     }
     fn choose_folder(&mut self, tx: &mut Tx, voice: usize) {
         tx.open_folder(
@@ -284,11 +391,13 @@ impl State {
         );
     }
     fn select(&mut self, model: usize, voice: usize) {
+        if self.preview.is_some() {
+            self.stop();
+        }
         self.prefs.model = model;
         self.prefs.voice = voice;
         self.voices = false;
-        self.error = false;
-        self.status.clear();
+        self.reset_message();
         self.save();
     }
     fn change_speed(&mut self, delta: i16) {
@@ -301,12 +410,27 @@ impl State {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let reader = !s.voices && !s.settings;
     match ev.key {
         Key::Command('q') => tx.quit(),
         Key::Command('w') => tx.close_window(),
-        Key::Command('o') if !s.voices => s.import(tx),
-        Key::Command('s') if !s.voices && s.phase == Phase::Idle => s.export(tx),
-        Key::Enter if ev.mods.cmd && !s.voices => s.play(),
+        Key::Command(',') => s.settings = !s.settings,
+        Key::Text(ref text)
+            if reader
+                && s.editor.text.is_empty()
+                && !s.editor.focused
+                && !ev.is_command_chord()
+                && !text.trim().is_empty() =>
+        {
+            s.editor.insert(text);
+            s.reset_message();
+            tx.focus("text", false);
+        }
+        Key::Command('o') if reader => s.import(tx),
+        Key::Command('s') if reader && s.phase == Phase::Idle => s.export(tx),
+        Key::Enter if ev.mods.cmd && reader => s.play(),
+        Key::Escape if s.settings => s.settings = false,
+        Key::Escape if s.preview.is_some() => s.stop(),
         Key::Escape if s.voices => s.voices = false,
         Key::Escape if s.active.is_some() => s.stop(),
         _ => return false,
@@ -327,7 +451,7 @@ fn spec() -> AppSpec<State> {
             }
             false
         }),
-        ..AppSpec::new("Vox", (700., 600.), State::default, view::reader)
+        ..AppSpec::new("Vox", (780., 650.), State::default, view::reader)
     }
 }
 
@@ -348,7 +472,7 @@ pub fn run() -> Result<()> {
         instance::Event::Action(action) => ipc.update(move |s, _| s.action(action)),
     })?;
     let hud = app.overlay(
-        OverlaySpec::new("Vox player", (274., 54.), view::hud)
+        OverlaySpec::new("Vox player", (292., 58.), view::hud)
             .edge(ScreenEdge::Bottom)
             .margin(48.)
             .interactive(true),
@@ -356,13 +480,16 @@ pub fn run() -> Result<()> {
             app: handle.clone(),
             phase: Phase::Idle,
             seconds: 0.,
-            level: 0.,
+            levels: [0.; 32],
+            status: String::new(),
+            appearance: Appearance::System,
         },
     );
     let mut state = State {
         handle: Some(handle.clone()),
         hud: Some(hud),
         sender: Some(worker::spawn(handle.clone())),
+        cached: crate::engine::default_cached(),
         ..State::default()
     };
     match Preferences::load() {

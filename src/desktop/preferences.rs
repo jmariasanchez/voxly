@@ -3,6 +3,24 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(super) enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub fn dark(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
@@ -10,6 +28,8 @@ pub(super) struct Preferences {
     pub voice: usize,
     pub speed: u16,
     pub hud: bool,
+    pub appearance: Appearance,
+    pub font_size: u8,
     pub local: Option<PathBuf>,
 }
 
@@ -20,6 +40,8 @@ impl Default for Preferences {
             voice: 0,
             speed: 100,
             hud: true,
+            appearance: Appearance::System,
+            font_size: 19,
             local: None,
         }
     }
@@ -40,6 +62,7 @@ impl Preferences {
             self.voice = 0;
         }
         self.speed = self.speed.clamp(50, 250);
+        self.font_size = self.font_size.clamp(15, 31);
         self
     }
     pub fn load() -> Result<Self> {

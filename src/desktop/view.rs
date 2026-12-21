@@ -1,391 +1,686 @@
+mod art;
+mod panels;
+
 use super::*;
-use rune::{Color, Cursor, Cx, El, Icon, TextStyle, col, el, icon, row, text, text_input};
+use art::*;
+use rune::{
+    Color, Cursor, Curve, Cx, Easing, El, Icon, TextStyle, col, el, icon, row, text, text_input,
+};
 
-const INK: u32 = 0xf7f5f1;
-const MUTED: u32 = 0xadaeb8;
-const BG: u32 = 0x19191d;
-const PANEL: u32 = 0x222227;
-const LINE: u32 = 0x39393f;
-const ACCENT: u32 = 0xff7256;
-
-fn c(rgb: u32) -> Color {
-    Color::srgb(rgb)
+#[derive(Clone, Copy)]
+struct Palette {
+    dark: bool,
+    base: Color,
+    paper: Color,
+    ink: Color,
+    muted: Color,
+    line: Color,
+    wash: Color,
+    raised: Color,
+    signal: Color,
+    action: Color,
+    tint: Color,
+    alert: Color,
 }
-fn label(value: impl Into<String>, size: f32, color: u32) -> El {
+
+impl Palette {
+    fn new(dark: bool, contrast: bool) -> Self {
+        let tone = |light, night| Color::srgb(if dark { night } else { light });
+        let ink = tone(0x242326, 0xf6f4f1);
+        Self {
+            dark,
+            ink,
+            base: tone(0xf5f4f2, 0x19191c),
+            paper: tone(0xffffff, 0x232327),
+            muted: if contrast {
+                ink
+            } else {
+                tone(0x65646b, 0xb4b3bd)
+            },
+            line: if contrast {
+                tone(0x87858a, 0x888891)
+            } else {
+                tone(0xe0dedb, 0x3a393e)
+            },
+            wash: tone(0xeae9e6, 0x2e2e33),
+            raised: tone(0xffffff, 0x46464e),
+            signal: tone(0xce4229, 0xff826b),
+            action: tone(0xff7458, 0xff795e),
+            tint: tone(0xffe5dc, 0x492e2b),
+            alert: tone(0xab3024, 0xffaa97),
+        }
+    }
+
+    fn target(self, key: &str, name: &str) -> El {
+        let ease = Curve::tween(0.13, Easing::EASE_OUT);
+        row()
+            .key(key.to_owned())
+            .role("button")
+            .label(name.to_owned())
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .center()
+            .gap(7.)
+            .h(34.)
+            .px(10.)
+            .radius(9.)
+            .hover(self.ink.alpha(0.067))
+            .press(self.ink.alpha(0.11))
+            .press_scale(0.966)
+            .hover_motion(ease, ease)
+            .press_motion(ease, ease)
+            .focus_ring(2., 2., self.signal)
+    }
+
+    fn command(
+        self,
+        key: &str,
+        name: &str,
+        symbol: &'static Icon,
+        action: impl Fn(&mut State, &mut Tx) + 'static,
+    ) -> El {
+        self.target(key, name)
+            .child(icon(symbol, 16.).color(self.muted))
+            .child(label(name, 13., self.ink))
+            .on_press(action)
+    }
+
+    fn segment(self, key: &str, name: &str, symbol: Option<&'static Icon>, active: bool) -> El {
+        let color = if active { self.ink } else { self.muted };
+        let mut pill = self
+            .target(key, name)
+            .px(13.)
+            .h(32.)
+            .radius(8.)
+            .checked(active);
+        if active {
+            pill = pill
+                .fill(self.raised)
+                .shadow(1., 3., Color::BLACK.alpha(0.09));
+        }
+        if let Some(glyph) = symbol {
+            pill = pill.child(icon(glyph, 16.).color(color));
+        }
+        pill.child(label(name, 13., color))
+    }
+
+    fn stepper(self, key: &str, title: &str, value: String, change: fn(&mut State, i16)) -> El {
+        let speed = key == "speed";
+        let step = |delta: i16, symbol: &'static Icon| {
+            let (key, name) = match (speed, delta > 0) {
+                (true, false) => ("slower", "Slower"),
+                (true, true) => ("faster", "Faster"),
+                (false, false) => ("smaller", "Smaller text"),
+                (false, true) => ("larger", "Larger text"),
+            };
+            self.target(key, name)
+                .help(name)
+                .size(32., 34.)
+                .px(0.)
+                .child(icon(symbol, 15.).color(self.ink))
+                .on_press(move |s: &mut State| change(s, delta))
+        };
+        row()
+            .key(key.to_owned())
+            .center_y()
+            .radius(11.)
+            .padding(2.)
+            .fill(self.wash)
+            .child(step(-1, &MINUS))
+            .child(
+                self.target(&format!("reset-{key}"), &format!("Reset {title}: {value}"))
+                    .w(47.)
+                    .px(0.)
+                    .help(format!("Reset {title}"))
+                    .child(label(value, 13., self.ink))
+                    .on_press(move |s: &mut State| {
+                        if speed {
+                            s.prefs.speed = Preferences::default().speed;
+                        } else {
+                            s.prefs.font_size = Preferences::default().font_size;
+                        }
+                        s.save();
+                    }),
+            )
+            .child(step(1, &PLUS))
+    }
+}
+
+fn typeface(value: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
     text(value.into())
-        .font(TextStyle::new(size, 500.))
-        .color(c(color))
+        .font(TextStyle::new(size, weight))
+        .color(color)
+}
+fn label(value: impl Into<String>, size: f32, color: Color) -> El {
+    typeface(value, size, 500., color)
 }
 fn spacer() -> El {
     el().grow(1.)
 }
-fn rule() -> El {
-    el().h(1.).w_full().fill(c(LINE))
-}
-
-static PLAY: Icon = Icon {
-    name: "vox-play",
-    view: 24.,
-    body: r#"<path fill="currentColor" d="M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z"/>"#,
-};
-static PAUSE: Icon = Icon {
-    name: "vox-pause",
-    view: 24.,
-    body: r#"<path fill="currentColor" d="M5 4H10V20H5Z M14 4H19V20H14Z"/>"#,
-};
-static STOP: Icon = Icon {
-    name: "vox-stop",
-    view: 24.,
-    body: r#"<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>"#,
-};
-static LOGO: Icon = Icon {
-    name: "vox-logo",
-    view: 128.,
-    body: r#"<path d="M28 43V57 M46 51V77 M64 62V94 M82 34V74 M100 44V54" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round"/>"#,
-};
-static DOWNLOAD: Icon = Icon {
-    name: "vox-save",
-    view: 24.,
-    body: r#"<path d="M12 3V15M7 10L12 15L17 10M4 15V20H20V15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-fn target(key: &str, name: &str) -> El {
-    row()
-        .key(key.to_owned())
-        .role("button")
-        .label(name.to_owned())
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .center()
-        .gap(7.)
-        .h(34.)
-        .px(11.)
-        .radius(9.)
-        .hover(c(LINE))
-        .focus_ring(2., 2., c(ACCENT))
-}
-fn button(key: &str, name: &str, action: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    target(key, name)
-        .child(label(name, 13., INK))
-        .on_press(action)
+fn rule(p: Palette) -> El {
+    el().h(1.).w_full().fill(p.line)
 }
 fn clock(seconds: f64) -> String {
     let seconds = seconds as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
-fn meter(level: f32) -> El {
-    let mut bars = row().center_y().gap(3.).h(26.).w(46.);
-    for (i, weight) in [0.26, 0.72, 0.42, 1., 0.55, 0.82, 0.36, 0.17]
-        .into_iter()
-        .enumerate()
-    {
-        bars = bars.child(
-            el().key(format!("bar-{i}"))
-                .w(3.)
-                .h(3. + 20. * weight * (level * 2.4).min(1.))
-                .radius(1.5)
-                .fill(c(ACCENT)),
-        );
-    }
-    bars
+fn keycap(p: Palette, key: &str) -> El {
+    row()
+        .center()
+        .h(23.)
+        .px(6.)
+        .radius(5.)
+        .fill(p.paper)
+        .border(1., p.line)
+        .child(label(key, 11.5, p.muted))
 }
-
-pub(super) fn hud(h: &Hud, _: &mut Cx<Hud>) -> El {
-    let paused = h.phase == Phase::Paused;
-    let title = match h.phase {
-        Phase::Preparing => "Preparing".into(),
-        Phase::Exporting => "Saving".into(),
-        Phase::Paused => "Paused".into(),
-        _ => clock(h.seconds),
+fn shortcut(p: Palette, key: &str) -> El {
+    let modifier = if cfg!(target_os = "macos") {
+        "⌃ ⌥"
+    } else {
+        "Ctrl Alt"
     };
-    let mut pill = row()
-        .key("hud")
-        .w_full()
-        .h_full()
-        .center_y()
-        .px(10.)
-        .gap(4.)
-        .radius(27.)
-        .fill(c(BG))
-        .border(1., c(0x4b4b50))
-        .child(
-            target("open", "Open Vox")
-                .child(meter(if paused { 0. } else { h.level }))
-                .child(label(title, 13., INK))
-                .on_press(|h: &mut Hud| h.app.open()),
-        )
-        .child(spacer());
-    if matches!(h.phase, Phase::Playing | Phase::Paused) {
-        pill = pill.child(
-            target("toggle", if paused { "Resume" } else { "Pause" })
-                .size(34., 34.)
-                .px(0.)
-                .radius(17.)
-                .fill(c(ACCENT))
-                .hover(c(0xff9274))
-                .child(icon(if paused { &PLAY } else { &PAUSE }, 16.).color(c(BG)))
-                .on_press(|h: &mut Hud| h.app.update(|s, _| s.action(Action::Toggle))),
-        );
-    }
-    pill.child(
-        target("stop", "Stop")
-            .size(34., 34.)
-            .px(0.)
-            .radius(17.)
-            .child(icon(&STOP, 18.).color(c(INK)))
-            .on_press(|h: &mut Hud| h.app.update(|s, _| s.stop())),
+    row().center_y().gap(3.).children(
+        modifier
+            .split_whitespace()
+            .chain([key])
+            .map(|k| keycap(p, k)),
     )
 }
 
-fn header(s: &State) -> El {
-    let mut bar = row()
+fn header(s: &State, p: Palette) -> El {
+    let tabs = row()
+        .gap(2.)
+        .padding(3.)
+        .radius(11.)
+        .fill(p.wash)
+        .child(
+            p.segment("reader", "Reader", Some(&READER), !s.voices && !s.settings)
+                .on_press(|s: &mut State| {
+                    s.voices = false;
+                    s.settings = false;
+                }),
+        )
+        .child(
+            p.segment("voices", "Voices", Some(&SOUND), s.voices && !s.settings)
+                .on_press(|s: &mut State| {
+                    s.voices = true;
+                    s.settings = false;
+                }),
+        );
+    row()
         .w_full()
         .center_y()
-        .gap(5.)
-        .child(icon(&LOGO, 38.).color(c(ACCENT)))
-        .child(text("Vox").font(TextStyle::new(23., 650.)).color(c(INK)))
-        .child(spacer());
-    for (key, title, page) in [("reader", "Reader", false), ("voices", "Voices", true)] {
-        let mut tab = button(key, title, move |s, _| s.voices = page);
-        if s.voices == page {
-            tab = tab.fill(c(LINE));
-        }
-        bar = bar.child(tab);
-    }
-    bar
-}
-
-fn voices(s: &State) -> El {
-    let tiny = &MODELS[1];
-    let selected = s.prefs.model == 1;
-    let available = s.prefs.local.is_some() || std::env::var_os("VOX_MODEL_DIR").is_some();
-    let mut list = col().grow(1.).gap(14.)
-        .child(label("English voices", 19., INK))
-        .child(row().w_full().center_y().padding(14.).radius(12.).fill(c(PANEL)).gap(10.)
-            .child(col().gap(6.).child(label("Phonon 31M", 16., INK))
-                .child(label("65 MB on first use   ·   Apache 2.0", 13., MUTED)))
-            .child(spacer())
-            .child(button("use-default", if selected {"Use default"} else {"Selected"}, |s,_| s.select(0,0)).fill(c(LINE))))
-        .child(row().w_full().center_y().child(label("Phonon 4.5M",16., INK)).child(spacer())
-            .child(button("folder", if available {"Change folder"} else {"Choose folder"}, |s, tx| s.choose_folder(tx, s.prefs.voice)).fill(c(LINE))))
-        .child(label("11.8 MB   ·   CC BY-NC 4.0   ·   Noncommercial use only", 13., MUTED))
-        .child(label("Accept Gradium’s terms on Hugging Face, then choose the downloaded phonon-4.5m-en-9voices folder.", 13., MUTED).w_full().wrap());
-    for group in 0..3 {
-        let mut line = row().gap(8.).w_full();
-        for index in group * 3..group * 3 + 3 {
-            let name = tiny.voices[index];
-            let option = button(&format!("voice-{index}"), name, move |s, tx| {
-                if available {
-                    s.select(1, index)
-                } else {
-                    s.choose_folder(tx, index)
-                }
-            })
-            .grow(1.)
-            .w(0.)
-            .fill(c(if selected && s.prefs.voice == index {
-                0x8a3a2c
-            } else {
-                PANEL
-            }));
-            line = line.child(option);
-        }
-        list = list.child(line);
-    }
-    list.min_h(0.).scroll(Default::default())
-}
-
-fn editor(s: &State) -> El {
-    let count = s.editor.text.split_whitespace().count();
-    let mut top =
-        row()
-            .center_y()
-            .gap(4.)
-            .w_full()
-            .child(button("file", "Open text", State::import));
-    if s.editor.text.is_empty() {
-        top = top.child(button("sample", "Try sample", |s, _| {
-            s.editor = TextEdit::new(SAMPLE);
-            s.error = false;
-            s.status.clear()
-        }));
-    } else {
-        top = top.child(button("clear", "Clear", |s, _| {
-            s.editor = TextEdit::default()
-        }));
-    }
-    top = top.child(spacer()).child(label(
-        format!("{count} {}", if count == 1 { "word" } else { "words" }),
-        12.,
-        MUTED,
-    ));
-    col()
-        .w_full()
-        .grow(1.)
-        .min_h(0.)
-        .fill(c(PANEL))
-        .radius(16.)
-        .border(1., c(LINE))
-        .padding(13.)
-        .gap(10.)
-        .child(top)
-        .child(rule())
+        .window_drag()
         .child(
-            text_input(&s.editor, TextStyle::new(18., 400.).lh(29.))
-                .key("text")
-                .label("Text to read aloud")
-                .placeholder("Type or paste something to read aloud…", c(0x9898a3))
-                .color(c(INK))
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .padding(10.)
-                .return_inserts_newline(true)
-                .on_edit(|s: &mut State| &mut s.editor)
-                .on_submit(|s: &mut State, _| s.play()),
+            row()
+                .w(106.)
+                .center_y()
+                .gap(3.)
+                .child(icon(&LOGO, 38.).color(p.action))
+                .child(typeface("Vox", 24., 700., p.ink)),
+        )
+        .child(spacer())
+        .child(tabs)
+        .child(spacer())
+        .child(
+            row()
+                .w(106.)
+                .center_y()
+                .gap(4.)
+                .child(spacer())
+                .child(
+                    p.target("hud", "Floating player")
+                        .checked(s.prefs.hud)
+                        .size(36., 36.)
+                        .px(0.)
+                        .help(if s.prefs.hud {
+                            "Hide floating player"
+                        } else {
+                            "Show floating player"
+                        })
+                        .child(icon(&OVERLAY, 20.).color(if s.prefs.hud {
+                            p.signal
+                        } else {
+                            p.muted
+                        }))
+                        .on_press(|s: &mut State| s.toggle_hud()),
+                )
+                .child(
+                    p.target("settings", "Settings")
+                        .checked(s.settings)
+                        .help("Settings and shortcuts")
+                        .size(36., 36.)
+                        .px(0.)
+                        .fill(if s.settings { p.wash } else { p.base })
+                        .child(icon(if s.settings { &CROSS } else { &SLIDERS }, 19.).color(p.ink))
+                        .on_press(|s: &mut State| s.settings = !s.settings),
+                ),
         )
 }
 
-fn controls(s: &State) -> El {
+fn editor(s: &State, p: Palette, compact: bool) -> El {
+    let empty = s.editor.text.is_empty();
+    let count = s.editor.text.split_whitespace().count();
+    let mut top = row().w_full().center_y().gap(3.).child(
+        p.command("file", "Open text", &FOLDER, State::import)
+            .help("Open or drop a .txt or .md file"),
+    );
+    if empty {
+        top = top.child(p.command("sample", "Try sample", &SAMPLE_ICON, |s, _| {
+            s.editor.insert(SAMPLE);
+            s.reset_message();
+        }));
+        if s.cleared {
+            top = top.child(p.command("undo-clear", "Undo clear", &UNDO, |s, tx| {
+                s.editor.undo();
+                s.reset_message();
+                tx.focus("text", false);
+            }));
+        }
+    } else {
+        top = top.child(p.command("clear", "Clear", &CROSS, |s, _| s.clear_text()));
+    }
+    top = top.child(spacer());
+    if count > 0 {
+        let estimate = (count as f64 * 60. / (185. * s.prefs.speed as f64 / 100.)).ceil();
+        top = top
+            .child(
+                label(format!("≈ {}", clock(estimate)), 12., p.muted)
+                    .help("Estimated listening time"),
+            )
+            .child(el().w(1.).h(13.).fill(p.line))
+            .gap(9.);
+    }
+    top = top.child(label(
+        format!("{count} {}", if count == 1 { "word" } else { "words" }),
+        12.,
+        p.muted,
+    ));
+    let size = s.prefs.font_size as f32;
+    let input = text_input(&s.editor, TextStyle::new(size, 400.).lh(size * 1.58))
+        .key("text")
+        .label("Text to read aloud")
+        .color(p.ink)
+        .placeholder(
+            if s.editor.focused {
+                "Start typing…"
+            } else {
+                ""
+            },
+            p.muted,
+        )
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .padding(if compact { 14. } else { 22. })
+        .return_inserts_newline(true)
+        .on_edit(|s: &mut State| &mut s.editor)
+        .on_submit(|s: &mut State, _| s.play());
+    let mut body = col().grow(1.).min_h(0.).w_full().child(input);
+    if s.dropping {
+        let mut hint = col()
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .center()
+            .gap(12.)
+            .fill(p.paper)
+            .child(icon(&FOLDER, 40.).color(p.signal))
+            .child(typeface("Drop to open text", 20., 600., p.ink));
+        if !empty {
+            hint = hint.child(label("Undo to restore the current draft.", 13., p.muted));
+        }
+        body = body.child(hint);
+    } else if empty && !s.editor.focused {
+        let mut welcome = col()
+            .key("welcome")
+            .absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .center()
+            .gap(if compact { 9. } else { 15. });
+        if !(compact && s.error) {
+            welcome = welcome.child(ribbon(p.dark).w_full().max_w(550.).h(if compact {
+                74.
+            } else {
+                108.
+            }));
+        }
+        welcome = welcome
+            .child(typeface(
+                "Type or paste text here",
+                if compact { 20. } else { 23. },
+                600.,
+                p.ink,
+            ))
+            .child(
+                p.command("paste", "Paste text", &PASTE, State::paste)
+                    .h(38.)
+                    .px(14.)
+                    .radius(10.)
+                    .fill(p.paper)
+                    .border(1., p.line)
+                    .shadow(1., 2., Color::BLACK.alpha(0.05))
+                    .child(label(
+                        if cfg!(target_os = "macos") {
+                            "⌘V"
+                        } else {
+                            "Ctrl V"
+                        },
+                        12.,
+                        p.muted,
+                    )),
+            );
+        body = body.child(welcome);
+    }
+    col()
+        .key("sheet")
+        .accepts_drag(|_: &State, paths| paths.len() == 1)
+        .accepts_extensions(&["txt", "md"])
+        .on_drop_hover(|s: &mut State, over, _| s.dropping = over)
+        .on_drop_files(|s: &mut State, paths, tx| {
+            if let [path] = paths {
+                s.open_text(path);
+                if !s.error {
+                    tx.focus("text", false);
+                }
+            }
+        })
+        .on_drop_rejected(|s: &mut State, _, _| {
+            s.problem("Drop one .txt or .md file at a time.".into())
+        })
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .fill(p.paper)
+        .radius(19.)
+        .border(
+            1.,
+            if s.editor.focused || s.dropping {
+                p.signal.alpha(0.65)
+            } else {
+                p.line
+            },
+        )
+        .shadow(
+            3.,
+            10.,
+            Color::BLACK.alpha(if p.dark { 0.11 } else { 0.035 }),
+        )
+        .padding(14.)
+        .gap(9.)
+        .child(top)
+        .child(rule(p))
+        .child(body)
+}
+
+fn transport(s: &State, p: Palette, compact: bool, reduce: bool) -> El {
     let (caption, glyph) = match s.phase {
         Phase::Preparing | Phase::Exporting => ("Cancel", &STOP),
         Phase::Playing => ("Pause", &PAUSE),
         Phase::Paused => ("Resume", &PLAY),
         Phase::Idle => ("Read aloud", &PLAY),
     };
-    let mut bar = row().w_full().center_y().gap(8.);
+    let mut bar = row()
+        .w_full()
+        .center_y()
+        .gap(if compact { 8. } else { 14. });
     if s.phase == Phase::Idle {
-        let name = if s.prefs.model == 0 {
-            "Phonon 31M"
-        } else {
-            s.voice()
-        };
-        bar = bar
-            .child(button("voice", name, |s, _| s.voices = true).fill(c(PANEL)))
+        let default = s.prefs.model == 0;
+        let name = if default { "Phonon 31M" } else { s.voice() };
+        let voice = p
+            .target("voice", name)
+            .h(50.)
+            .px(5.)
+            .gap(10.)
+            .help("Choose a voice")
+            .child(stamp(p, if default { 0 } else { 1 + s.prefs.voice }, 38.))
             .child(
-                row()
-                    .center_y()
-                    .radius(9.)
-                    .fill(c(PANEL))
-                    .child(button("slower", "−", |s, _| s.change_speed(-10)).label("Slower"))
-                    .child(label(
-                        format!("{:.1}×", s.prefs.speed as f32 / 100.),
-                        13.,
-                        INK,
-                    ))
-                    .child(button("faster", "+", |s, _| s.change_speed(10)).label("Faster")),
+                col()
+                    .gap(3.)
+                    .child(typeface(name, 14., 600., p.ink))
+                    .child(label("English", 12., p.muted)),
             )
+            .child(icon(&CHEVRON, 15.).color(p.muted))
+            .on_press(|s: &mut State| s.voices = true);
+        bar = bar
+            .child(voice)
+            .child(p.stepper(
+                "speed",
+                "playback speed",
+                format!("{:.1}×", s.prefs.speed as f32 / 100.),
+                |s, delta| s.change_speed(delta * 10),
+            ))
             .child(spacer())
             .child(
-                target("export", "Export WAV")
-                    .on_press(State::export)
-                    .child(icon(&DOWNLOAD, 16.).color(c(INK)))
-                    .child(label("WAV", 13., INK)),
+                p.command(
+                    "export",
+                    if compact { "WAV" } else { "Export WAV" },
+                    &DOWNLOAD,
+                    State::export,
+                )
+                .label("Export WAV")
+                .help("Save audio to a new WAV file")
+                .h(40.),
             );
     } else {
+        let paused = s.phase == Phase::Paused;
         bar = bar
-            .child(meter(if s.phase == Phase::Paused {
-                0.
-            } else {
-                s.level
-            }))
-            .child(label(clock(s.elapsed), 15., INK))
+            .child(trace(
+                p,
+                &s.levels[if compact { 12 } else { 0 }..],
+                paused,
+                reduce,
+            ))
+            .child(
+                col()
+                    .gap(3.)
+                    .child(typeface(clock(s.elapsed), 17., 600., p.ink))
+                    .child(label(s.source, 12., p.muted)),
+            )
             .child(spacer());
-        if matches!(s.phase, Phase::Playing | Phase::Paused) {
-            bar = bar.child(button("stop", "Stop", |s, _| s.stop()).fill(c(LINE)));
+        if matches!(s.phase, Phase::Paused | Phase::Playing) {
+            bar = bar.child(
+                p.command("stop", "Stop", &STOP, |s, _| s.stop())
+                    .h(42.)
+                    .fill(p.wash),
+            );
         }
     }
+    let ink = Color::srgb(0x251811);
     bar.child(
-        target("read", caption)
-            .h(44.)
-            .px(18.)
-            .radius(12.)
-            .fill(c(ACCENT))
-            .hover(c(0xff9076))
-            .child(icon(glyph, 17.).color(c(BG)))
-            .child(label(caption, 14., BG))
+        p.target("read", caption)
+            .h(48.)
+            .w(if compact { 133. } else { 152. })
+            .radius(14.)
+            .fill(p.action)
+            .hover(Color::WHITE.alpha(0.13))
+            .press(Color::BLACK.alpha(0.07))
+            .child(icon(glyph, 19.).color(ink))
+            .child(typeface(caption, 15., 650., ink))
             .on_press(|s: &mut State| s.play()),
     )
 }
 
-pub(super) fn reader(s: &State, _: &mut Cx<State>) -> El {
-    let mut root = col()
+fn footer(s: &State, p: Palette, compact: bool) -> El {
+    let bar = row().w_full().center_y().gap(7.).min_h(32.);
+    if s.error {
+        return bar
+            .child(
+                label(&s.error_message, 13., p.alert)
+                    .grow(1.)
+                    .min_w(0.)
+                    .wrap()
+                    .max_lines(3)
+                    .help(&s.error_message),
+            )
+            .child(
+                p.target("dismiss", "Dismiss")
+                    .child(label("Dismiss", 13., p.ink))
+                    .on_press(|s: &mut State| s.reset_message()),
+            );
+    }
+    if s.settings {
+        return bar
+            .child(label(
+                format!("Vox {}", env!("CARGO_PKG_VERSION")),
+                12.,
+                p.muted,
+            ))
+            .child(spacer())
+            .child(
+                p.target("quit", "Quit Vox")
+                    .child(label("Quit Vox", 13., p.ink))
+                    .on_press(|_: &mut State, tx: &mut Tx| tx.quit()),
+            );
+    }
+    let message = if s.status.is_empty() {
+        match (s.prefs.model, s.cached) {
+            (0, true) => "On device".to_string(),
+            (0, false) => "65 MB download on first use".to_string(),
+            _ => "On device · Noncommercial".to_string(),
+        }
+    } else if s.phase == Phase::Idle && s.elapsed > 0. {
+        format!("{}  ·  {}", s.status, clock(s.elapsed))
+    } else {
+        s.status.clone()
+    };
+    let mut bar = bar
+        .child(
+            icon(
+                if s.status.is_empty() {
+                    &LOCK
+                } else if s.phase == Phase::Idle {
+                    &CHECK
+                } else {
+                    &SOUND
+                },
+                15.,
+            )
+            .color(p.muted),
+        )
+        .child(label(message, 12., p.muted).max_lines(1))
+        .child(spacer());
+    if s.shortcuts_unavailable {
+        bar = bar.child(
+            p.target("shortcut-help", "Shortcut help")
+                .child(label("Shortcut setup", 12., p.muted))
+                .on_press(|s: &mut State| s.settings = true),
+        );
+    } else {
+        let playing = matches!(s.phase, Phase::Playing | Phase::Paused);
+        let hint = if playing {
+            "Pause / resume"
+        } else if compact {
+            "Selection"
+        } else {
+            "Read selection"
+        };
+        bar = bar
+            .child(label(hint, 12., p.muted))
+            .child(shortcut(p, if playing { "Space" } else { "V" }));
+    }
+    bar
+}
+
+pub(super) fn reader(s: &State, cx: &mut Cx<State>) -> El {
+    let p = Palette::new(
+        s.prefs.appearance.dark(cx.system_dark()),
+        cx.system_increased_contrast(),
+    );
+    let (w, h) = cx.window_size();
+    let compact = w < 710. || h < 600.;
+    let gap = if compact { 12. } else { 20. };
+    let width = (w - 2. * if compact { 18. } else { 28. }).min(900.);
+    let mut content = col()
+        .w(width)
+        .h((h - 2. * gap).min(900.))
+        .gap(gap)
+        .child(header(s, p));
+    if s.settings {
+        content = content.child(panels::settings(s, p, compact));
+    } else if s.voices {
+        content = content.child(panels::voices(s, p, compact));
+    } else {
+        content = content.child(editor(s, p, compact));
+    }
+    if (!s.voices && !s.settings) || s.active.is_some() {
+        content = content.child(transport(s, p, compact, cx.system_reduced_motion()));
+    }
+    content = content.child(rule(p)).child(footer(s, p, compact));
+    let window = col()
         .key("window")
         .w_full()
         .h_full()
-        .fill(c(BG))
-        .padding(24.)
-        .gap(16.)
-        .child(header(s));
-    if s.voices {
-        root = root.child(voices(s));
+        .center()
+        .fill(p.base)
+        .child(content);
+    if !s.settings && !s.voices && s.editor.text.is_empty() {
+        window.on_paste(State::insert_paste)
     } else {
-        root = root.child(editor(s)).child(controls(s));
+        window
     }
-    if s.error {
-        root = root.child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(8.)
-                .child(
-                    label(&s.status, 13., 0xffac98)
-                        .grow(1.)
-                        .min_w(0.)
-                        .wrap()
-                        .max_lines(3),
-                )
-                .child(button("dismiss", "Dismiss", |s, _| {
-                    s.status.clear();
-                    s.error = false;
-                })),
+}
+
+pub(super) fn hud(h: &Hud, cx: &mut Cx<Hud>) -> El {
+    let p = Palette::new(
+        h.appearance.dark(cx.system_dark()),
+        cx.system_increased_contrast(),
+    );
+    let paused = h.phase == Phase::Paused;
+    let mut open = p.target("open", "Open Vox").px(5.).h(40.).gap(11.);
+    if h.phase == Phase::Preparing {
+        open = open
+            .child(icon(&LOGO, 29.).color(p.action))
+            .child(label(&h.status, 12., p.ink));
+    } else {
+        open = open
+            .child(trace(
+                p,
+                &h.levels[18..],
+                paused,
+                cx.system_reduced_motion(),
+            ))
+            .child(label(
+                if paused {
+                    "Paused".into()
+                } else {
+                    clock(h.seconds)
+                },
+                14.,
+                p.ink,
+            ));
+    }
+    let mut pill = row()
+        .key("hud")
+        .w_full()
+        .h_full()
+        .center_y()
+        .px(10.)
+        .gap(5.)
+        .radius(29.)
+        .fill(p.paper)
+        .border(1., p.line)
+        .child(open.on_press(|h: &mut Hud| h.app.open()))
+        .child(spacer());
+    if matches!(h.phase, Phase::Playing | Phase::Paused) {
+        pill = pill.child(
+            p.target("toggle", if paused { "Resume" } else { "Pause" })
+                .size(38., 38.)
+                .px(0.)
+                .radius(19.)
+                .fill(p.action)
+                .child(icon(if paused { &PLAY } else { &PAUSE }, 17.).color(Color::srgb(0x251811)))
+                .on_press(|h: &mut Hud| h.app.update(|s, _| s.action(Action::Toggle))),
         );
-    } else if !s.voices {
-        let message = if s.status.is_empty() {
-            if s.prefs.model == 0 {
-                "Local speech   ·   65 MB model download on first use".to_string()
-            } else {
-                "Local speech   ·   Noncommercial voice".into()
-            }
-        } else if s.phase == Phase::Idle && s.elapsed > 0. {
-            format!("{}   ·   {}", s.status, clock(s.elapsed))
-        } else {
-            s.status.clone()
-        };
-        root = root.child(label(message, 12., MUTED));
     }
-    let help = if s.shortcuts_unavailable {
-        "Shortcuts unavailable. Use the tray or vox selection."
-    } else if cfg!(target_os = "macos") {
-        "Read selection    ⌃⌥V       Pause    ⌃⌥Space"
-    } else {
-        "Read selection   Ctrl+Alt+V      Pause   Ctrl+Alt+Space"
-    };
-    root.child(rule()).child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(6.)
-            .child(label(help, 12., MUTED))
-            .child(spacer())
-            .child(
-                button(
-                    "hud",
-                    if s.prefs.hud { "HUD on" } else { "HUD off" },
-                    |s, _| {
-                        s.prefs.hud = !s.prefs.hud;
-                        s.update_hud();
-                        if s.prefs.hud
-                            && s.active.is_some()
-                            && let Some(hud) = &s.hud
-                        {
-                            hud.show();
-                        }
-                        s.save();
-                    },
-                )
-                .fill(c(PANEL)),
-            )
-            .child(button("quit", "Quit", |_, tx| tx.quit())),
+    pill.child(
+        p.target("stop", "Stop")
+            .size(36., 36.)
+            .px(0.)
+            .radius(18.)
+            .child(icon(&STOP, 17.).color(p.ink))
+            .on_press(|h: &mut Hud| h.app.update(|s, _| s.stop())),
     )
 }
