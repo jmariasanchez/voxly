@@ -1,0 +1,77 @@
+use crate::engine::MODELS;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{fs, path::PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Preferences {
+    pub model: usize,
+    pub voice: usize,
+    pub speed: u16,
+    pub hud: bool,
+    pub local: Option<PathBuf>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            model: 0,
+            voice: 0,
+            speed: 100,
+            hud: true,
+            local: None,
+        }
+    }
+}
+
+impl Preferences {
+    fn path() -> Result<PathBuf> {
+        Ok(dirs::config_dir()
+            .context("No configuration directory")?
+            .join("vox")
+            .join("preferences.json"))
+    }
+    fn validate(mut self) -> Self {
+        if self.model >= MODELS.len() {
+            self.model = 0;
+        }
+        if self.voice >= MODELS[self.model].voices.len() {
+            self.voice = 0;
+        }
+        self.speed = self.speed.clamp(50, 250);
+        self
+    }
+    pub fn load() -> Result<Self> {
+        let path = Self::path()?;
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        let settings: Self = serde_json::from_slice(&fs::read(path)?)?;
+        Ok(settings.validate())
+    }
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path()?;
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(temp.as_file(), self)?;
+        temp.persist(path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stale_preferences_fall_back_to_safe_voice() {
+        let old: Preferences =
+            serde_json::from_str(r#"{"model":21,"voice":12,"speed":0}"#).unwrap();
+        let valid = old.validate();
+        assert_eq!(
+            (valid.model, valid.voice, valid.speed, valid.hud),
+            (0, 0, 50, true)
+        );
+    }
+}

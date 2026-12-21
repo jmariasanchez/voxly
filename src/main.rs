@@ -1,0 +1,139 @@
+mod audio;
+mod desktop;
+mod engine;
+mod instance;
+mod platform;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use platform::Action;
+use std::{
+    io::{self, Read},
+    path::PathBuf,
+};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Vox: local speech for your desktop. Run without a command to open the reader."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Speak text, or read UTF-8 from stdin. Does not require the desktop app.
+    Say {
+        text: Option<String>,
+        /// Save a new WAV instead of playing it.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Playback speed as a percentage (50-250).
+        #[arg(short, long, default_value_t = 100)]
+        speed: u16,
+        /// Model ID from `vox models`.
+        #[arg(short, long, default_value = engine::MODELS[0].id)]
+        model: String,
+        /// Voice name from `vox models`.
+        #[arg(short, long)]
+        voice: Option<String>,
+    },
+    /// Show model IDs, licenses, and voices.
+    Models,
+    /// Read the active selection with the running desktop app.
+    Selection,
+    /// Speak the clipboard with the running desktop app.
+    Clipboard,
+    /// Pause or resume the desktop player.
+    Toggle,
+    /// Stop the desktop player.
+    Stop,
+    /// Quit the desktop app, including the tray icon.
+    Quit,
+}
+
+fn main() -> Result<()> {
+    match Cli::parse().command {
+        Some(Command::Say {
+            text,
+            output,
+            speed,
+            model,
+            voice,
+        }) => {
+            let model = engine::MODELS
+                .iter()
+                .position(|m| m.id == model)
+                .context("Unknown model. See vox models")?;
+            let voice = match voice {
+                None => 0,
+                Some(name) => engine::MODELS[model]
+                    .voices
+                    .iter()
+                    .position(|v| v.eq_ignore_ascii_case(&name))
+                    .context("Unknown voice. See vox models")?,
+            };
+            let text = match text {
+                Some(text) => text,
+                None => {
+                    let mut text = String::new();
+                    io::stdin()
+                        .take(audio::MAX_BYTES as u64 + 1)
+                        .read_to_string(&mut text)?;
+                    text
+                }
+            };
+            let request = audio::Request {
+                text,
+                model,
+                voice,
+                speed,
+                output,
+                control: Default::default(),
+            };
+            let seconds = audio::run(&mut engine::Engine::default(), &request, |event| {
+                if let audio::Event::Status(message) = event {
+                    eprintln!("{message}")
+                }
+            })?;
+            eprintln!("{seconds:.2} s of audio");
+        }
+        Some(Command::Models) => {
+            for model in engine::MODELS {
+                println!(
+                    "{}\n  {} · {}\n  {}",
+                    model.id,
+                    model.label,
+                    model.size,
+                    model.voices.join(", ")
+                );
+            }
+        }
+        Some(command) => {
+            let event = match command {
+                Command::Selection => instance::Event::Action(Action::Selection),
+                Command::Clipboard => instance::Event::Action(Action::Clipboard),
+                Command::Toggle => instance::Event::Action(Action::Toggle),
+                Command::Stop => instance::Event::Action(Action::Stop),
+                Command::Quit => instance::Event::Quit,
+                _ => unreachable!(),
+            };
+            instance::send(event).context("Start the Vox desktop app first")?;
+        }
+        None => {
+            if instance::send(instance::Event::Open).is_ok() {
+                return Ok(());
+            }
+            #[cfg(target_os = "linux")]
+            anyhow::ensure!(
+                std::env::var_os("DISPLAY").is_some()
+                    || std::env::var_os("WAYLAND_DISPLAY").is_some(),
+                "No desktop session. Use vox say -o speech.wav"
+            );
+            desktop::run()?;
+        }
+    }
+    Ok(())
+}

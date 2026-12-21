@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tempfile::NamedTempFile;
@@ -213,9 +213,17 @@ fn build(
 #[derive(Default)]
 pub struct Engine {
     synth: [Option<Synth>; MODELS.len()],
+    local: Option<PathBuf>,
 }
 
 impl Engine {
+    pub fn set_local(&mut self, path: Option<PathBuf>) {
+        if self.local != path {
+            self.synth[1] = None;
+            self.local = path;
+        }
+    }
+
     pub fn speak(
         &mut self,
         model: usize,
@@ -234,8 +242,8 @@ impl Engine {
         let synth = match slot {
             Some(synth) => synth,
             None if index == 1 => {
-                let dir = std::env::var_os("VOX_MODEL_DIR").filter(|s| !s.is_empty()).context("Set VOX_MODEL_DIR to your local gradium/phonon-4.5m-en-9voices folder (CC BY-NC 4.0)")?;
-                slot.insert(load_local(Path::new(&dir), &mut status, &cancelled)?)
+                let dir = self.local.clone().or_else(|| std::env::var_os("VOX_MODEL_DIR").filter(|s| !s.is_empty()).map(PathBuf::from)).context("Choose the Phonon 4.5M folder in Voices or set VOX_MODEL_DIR (CC BY-NC 4.0)")?;
+                slot.insert(load_local(&dir, &mut status, &cancelled)?)
             }
             None => {
                 let dir = dirs::cache_dir()
