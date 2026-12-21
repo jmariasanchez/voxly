@@ -38,3 +38,6 @@ sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993d
 parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
 naga = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+
+[dev-dependencies]
+hegeltest = "=0.54.8"

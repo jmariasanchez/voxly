@@ -743,3 +743,30 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use hegel::{TestCase, generators as gs};
+
+    #[hegel::test]
+    fn passage_boundaries_preserve_every_byte(tc: TestCase) {
+        let head = tc.draw(
+            gs::integers::<usize>()
+                .min_value(WINDOW - 4)
+                .max_value(WINDOW + 4),
+        );
+        let separator = tc.draw(gs::sampled_from(vec![
+            ". ”", "?\n", "\r\n\r\n", "\u{200b}", "\t", "。", "🗣️", " ",
+        ]));
+        let tail = tc.draw(gs::text().max_size(128));
+        let text = format!("{}{separator}{tail}", "x".repeat(head)).repeat(3);
+        let mut offset = 0;
+        for piece in passages(&text) {
+            assert!((1..=WINDOW).contains(&piece.len()));
+            assert_eq!(piece, &text[offset..offset + piece.len()]);
+            offset += piece.len();
+        }
+        assert_eq!(offset, text.len());
+    }
+}

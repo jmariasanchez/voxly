@@ -447,3 +447,57 @@ mod tests {
         assert!(control.stopped());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use hegel::{TestCase, generators as gs};
+
+    #[hegel::test]
+    fn adaptive_buffer_stays_bounded_across_underruns(tc: TestCase) {
+        let observations = tc.draw(
+            gs::vecs(gs::integers::<u16>().max_value(3000))
+                .min_size(1)
+                .max_size(100),
+        );
+        let mut target = 0.45;
+        for ms in observations {
+            let buffered = f64::from(ms) / 1000.;
+            let next = next_lookahead(target, buffered);
+            assert!((0.45..=1.5).contains(&next));
+            if buffered < 0.1 {
+                assert!(next >= target);
+            }
+            if buffered >= target {
+                assert!(next <= target);
+            }
+            target = next;
+        }
+    }
+
+    #[hegel::test]
+    fn meter_does_not_alter_samples_or_move_backwards(tc: TestCase) {
+        let data: Vec<_> = tc
+            .draw(gs::vecs(gs::integers::<i16>()).min_size(1).max_size(64))
+            .into_iter()
+            .map(|sample| f32::from(sample) / 32768.)
+            .collect();
+        let data = data.repeat(tc.draw(gs::integers::<usize>().min_value(1).max_value(128)));
+        let rate = tc.draw(gs::sampled_from(vec![
+            8000, 16000, 22050, 24000, 44100, 48000,
+        ]));
+        let position = Arc::new(AtomicU64::new(0));
+        let mut source = metered_source(rate, 0., &data, position.clone());
+        let mut last = 0;
+        for (i, expected) in data.iter().enumerate() {
+            assert_eq!(source.next(), Some(*expected));
+            let packed = position.load(Ordering::Relaxed);
+            let ms = packed >> 32;
+            let time = i as u64 * 1000 / u64::from(rate);
+            assert!((last..=time + 1).contains(&ms) && time <= ms + 61);
+            assert!((0.0..=1.0).contains(&f32::from_bits(packed as u32)));
+            last = ms;
+        }
+        assert_eq!(source.next(), None);
+    }
+}

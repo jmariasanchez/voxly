@@ -357,3 +357,91 @@ mod tests {
         drop(tx);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use hegel::{TestCase, generators as gs};
+
+    #[hegel::test]
+    fn phrases_make_progress_and_fit_the_tokenizer(tc: TestCase) {
+        let text = tc.draw(gs::text().min_size(1).max_size(128));
+        let budget = tc.draw(gs::integers::<usize>().min_value(4).max_value(50));
+        // Approximate a subword merge: completing a word can *reduce* the cost.
+        let cost = |s: &str| s.replace("read", "r").len();
+        let text = format!("{text} read aloud, read. {text}🗣️");
+        let mut rest = text.as_str();
+        let mut joined = String::new();
+        while !rest.is_empty() {
+            let (phrase, next) = segment(rest, budget, |s| Ok(cost(s))).unwrap();
+            assert!(!phrase.is_empty() && cost(phrase) <= budget);
+            assert!(next.len() < rest.len());
+            joined.push_str(phrase);
+            rest = next;
+        }
+        assert_eq!(joined, text);
+    }
+
+    #[hegel::test]
+    fn signal_validation_is_independent_of_block_size(tc: TestCase) {
+        let runs = tc.draw(
+            gs::vecs(gs::tuples!(
+                gs::sampled_from(vec![0., 0.001, -0.2, 1., -1.3, f32::NAN, f32::INFINITY]),
+                gs::integers::<usize>().min_value(1).max_value(99)
+            ))
+            .min_size(1)
+            .max_size(12),
+        );
+        let chunk = tc.draw(gs::integers::<usize>().min_value(1).max_value(100));
+        let mut samples: Vec<_> = runs
+            .into_iter()
+            .flat_map(|(x, n)| std::iter::repeat_n(x, n))
+            .collect();
+        let mut whole = samples.clone();
+        let expected = Signal::default().inspect(&mut whole, 30);
+        let mut signal = Signal::default();
+        let actual = samples
+            .chunks_mut(chunk)
+            .try_for_each(|b| signal.inspect(b, 30));
+        assert_eq!(
+            actual.err().map(|e| e.to_string()),
+            expected.err().map(|e| e.to_string())
+        );
+        if whole.iter().all(|x| x.is_finite()) {
+            assert_eq!(whole, samples);
+        }
+    }
+
+    #[hegel::test]
+    fn retry_never_replays_delivered_blocks(tc: TestCase) {
+        let blocks = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
+        let fail_at = tc.draw(gs::integers::<usize>().max_value(blocks));
+        let stop_at = tc.draw(gs::integers::<usize>().min_value(1).max_value(blocks + 1));
+        let stopped = std::cell::Cell::new(false);
+        let mut heard = Vec::new();
+        let result = Workers::default().stream(
+            100,
+            move |attempt| {
+                let count = if attempt == 0 { fail_at } else { blocks };
+                let mut frames: Vec<_> = (1..=count).map(|i| Ok(vec![i as f32 / 16.])).collect();
+                if count < blocks {
+                    frames.push(Err(anyhow::anyhow!("injected error")));
+                }
+                Ok(frames.into_iter())
+            },
+            |block| {
+                heard.extend_from_slice(block);
+                stopped.set(heard.len() == stop_at);
+                Ok(())
+            },
+            &|| stopped.get(),
+            Duration::from_secs(3),
+        );
+        let available = if fail_at == 0 { blocks } else { fail_at };
+        let expected: Vec<_> = (1..=available.min(stop_at))
+            .map(|i| i as f32 / 16.)
+            .collect();
+        assert_eq!(heard, expected);
+        assert_eq!(result.is_ok(), available == blocks && stop_at > blocks);
+    }
+}

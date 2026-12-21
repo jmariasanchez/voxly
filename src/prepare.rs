@@ -212,3 +212,54 @@ mod tests {
         assert_eq!(dict.prepare(&raw), raw);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use hegel::{TestCase, generators as gs};
+
+    #[hegel::test]
+    fn pasted_text_is_bounded_and_control_free(tc: TestCase) {
+        let input = tc.draw(gs::text().max_size(256));
+        let input = format!("## {input}\r\n**{input}**\t`{input}`\u{200b}\0");
+        let clean = Dictionary::default().prepare(&input);
+        assert!(clean.len() <= input.len());
+        assert!(!clean.contains(char::is_control));
+        assert_eq!(
+            clean.split_whitespace().collect::<Vec<_>>().join(" "),
+            clean
+        );
+    }
+
+    #[hegel::test]
+    fn dictionary_respects_word_boundaries_and_never_recurses(tc: TestCase) {
+        let words = tc.draw(
+            gs::vecs(gs::sampled_from(vec![
+                "AI",
+                "ML",
+                "ai",
+                "café",
+                "AI_2",
+                "界AI",
+                "MAI",
+                "AI\u{301}",
+            ]))
+            .min_size(1)
+            .max_size(30),
+        );
+        let separator = tc.draw(gs::sampled_from(vec![" ", ". ", " / ", ",", "!", " — "]));
+        let dictionary = Dictionary::parse(br#"{"AI":"ML","ML":"em ell"}"#).unwrap();
+        let expected: Vec<_> = words
+            .iter()
+            .map(|&s| match s {
+                "AI" => "ML",
+                "ML" => "em ell",
+                _ => s,
+            })
+            .collect();
+        assert_eq!(
+            dictionary.prepare(&words.join(separator)),
+            expected.join(separator)
+        );
+    }
+}

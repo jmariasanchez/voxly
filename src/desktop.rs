@@ -596,3 +596,110 @@ mod tests {
         assert!(ui.state.editor.text.is_empty());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use hegel::{TestCase, generators as gs};
+    use std::sync::mpsc;
+
+    #[derive(Clone, Debug)]
+    enum Step {
+        Read,
+        Selection,
+        Clipboard,
+        Cancel,
+        CompleteOld,
+        CompleteNewest,
+        Preview,
+        Export,
+    }
+
+    #[hegel::test]
+    fn only_the_current_request_can_update_the_reader(tc: TestCase) {
+        use Step::*;
+        let steps = tc.draw(
+            gs::vecs(gs::sampled_from(vec![
+                Read,
+                Selection,
+                Clipboard,
+                Cancel,
+                CompleteOld,
+                CompleteNewest,
+                Preview,
+                Export,
+            ]))
+            .min_size(4)
+            .max_size(48),
+        );
+        let draft = format!("Draft: {}", tc.draw(gs::text().max_size(50)));
+        let (sender, jobs) = mpsc::channel();
+        let mut reader = State {
+            editor: TextEdit::new(&draft),
+            sender: Some(sender),
+            ..State::default()
+        };
+        let mut history: Vec<Arc<Control>> = Vec::new();
+        let mut active: Option<usize> = None;
+        let mut exporting = false;
+        let mut preview = false;
+        for step in steps {
+            let mut dispatch = false;
+            match step {
+                Read | Selection | Clipboard | Export => {
+                    match step {
+                        Read => reader.start(None, None),
+                        Export => reader.start(None, Some("draft.wav".into())),
+                        Selection => reader.action(Action::Selection),
+                        _ => reader.action(Action::Clipboard),
+                    }
+                    exporting = matches!(step, Export);
+                    preview = false;
+                    dispatch = true;
+                }
+                Preview => {
+                    reader.preview_voice(1, 2);
+                    if active.is_none() || !exporting {
+                        dispatch = active.is_none() || !preview;
+                        preview = dispatch;
+                        exporting = false;
+                    }
+                }
+                Cancel => reader.action(Action::Stop),
+                CompleteOld | CompleteNewest => {
+                    if !history.is_empty() {
+                        let i = if matches!(step, CompleteOld) {
+                            0
+                        } else {
+                            history.len() - 1
+                        };
+                        // This predicate guards both progress and completion in worker.rs.
+                        assert_eq!(reader.current(&history[i]), active == Some(i));
+                        if reader.current(&history[i]) {
+                            reader.finish(Ok(1.));
+                            active = None;
+                        }
+                    }
+                }
+            }
+            let replaces =
+                dispatch || matches!(step, Cancel) || (matches!(step, Preview) && !exporting);
+            if replaces && let Some(i) = active.take() {
+                assert!(history[i].stopped());
+            }
+            if dispatch {
+                let job = jobs.try_recv().unwrap();
+                assert_eq!(job.request.output.is_some(), exporting);
+                assert!(!job.request.control.stopped());
+                active = Some(history.len());
+                history.push(job.request.control);
+            }
+            assert!(jobs.try_recv().is_err());
+            assert_eq!(reader.phase == Phase::Idle, active.is_none());
+            assert_eq!(reader.editor.text, draft);
+            for (i, token) in history.iter().enumerate() {
+                assert_eq!(reader.current(token), active == Some(i));
+            }
+        }
+    }
+}
