@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Vox
+Comment=Read selected text aloud
+Exec=vox
+Icon=dev.jmariasanchez.vox
+Terminal=false
+Categories=AudioVideo;Audio;Accessibility;

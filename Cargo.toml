@@ -1,0 +1,36 @@
+[package]
+name = "vox"
+version = "0.1.0"
+edition = "2024"
+repository = "https://github.com/jmariasanchez/vox"
+description = "Read selected text out loud with on-device Phonon voices"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = true
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dirs = "6"
+hound = "3.5"
+libsonic = "0.1.1"
+ptts = { version = "=0.10.0", features = ["hf"] }
+rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+ureq = "3"
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "native-file-dialog", "png", "svg", "wayland-csd-frame", "wayland-csd-title", "x11"] }
+
+# Use Rune's window, text, and GPU patches as a set.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+parley_engine = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
+naga = { git = "https://github.com/anomalyco/rune.git", rev = "21b8b993dd96148fcda3d74081eb30c9cf01a5e6" }
