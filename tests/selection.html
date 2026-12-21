@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Vox sample selection</title>
+<style>
+  body { font: 18px/1.5 system-ui; margin: 8vh auto; padding: 0 24px; max-width: 620px; }
+  #test { font-size: 24px; }
+  button { font: inherit; padding: 4px 12px; }
+</style>
+<h1>Vox selection test</h1>
+<p id="test">Read this <strong>short sample</strong> in the browser. This selection is only for testing.</p>
+<p>Unselected text.</p>
+<ol>
+  <li>In Chrome or Comet on macOS, wait for the sample to highlight.</li>
+  <li>Press <strong>Control+Option+V</strong>. Vox should read only the highlighted text.</li>
+  <li>Click <strong>Stop</strong> in the Vox player.</li>
+</ol>
+<button type="button">Reselect sample</button>
+<script>
+  function selectSample() {
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector('#test'));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.title = 'Vox sample selection ' + selection.toString().length;
+  }
+
+  window.addEventListener('load', () => setTimeout(selectSample, 350), { once: true });
+  document.querySelector('button').addEventListener('click', selectSample);
+</script>
+</html>
