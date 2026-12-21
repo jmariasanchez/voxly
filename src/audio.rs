@@ -59,6 +59,7 @@ pub struct Request {
 
 pub enum Event {
     Status(String),
+    Language(String),
     Audio { seconds: f64, level: f32 },
 }
 
@@ -118,6 +119,17 @@ struct Player {
     failed: Arc<AtomicBool>,
     position: Arc<AtomicU64>,
     reported: u64,
+    lookahead: f64,
+}
+
+fn next_lookahead(target: f64, buffered: f64) -> f64 {
+    if buffered < 0.10 {
+        (target + 0.15).min(1.5)
+    } else if buffered >= target {
+        (target - 0.005).max(0.45)
+    } else {
+        target
+    }
 }
 
 fn metered_source(
@@ -168,6 +180,7 @@ impl Player {
             failed,
             position: Arc::default(),
             reported: 0,
+            lookahead: 0.45,
         })
     }
 
@@ -176,25 +189,55 @@ impl Player {
             .append(metered_source(rate, start, data, self.position.clone()));
     }
 
-    fn wait(&mut self, control: &Control, limit: usize, emit: &impl Fn(Event)) -> Result<()> {
-        while self.sink.len() >= limit || self.sink.is_paused() {
+    // None drains the sink. Otherwise throttle by seconds rather than block count:
+    // the model's PCM blocks can vary in size, especially after a tempo change.
+    fn wait(
+        &mut self,
+        control: &Control,
+        queued: Option<f64>,
+        emit: &impl Fn(Event),
+    ) -> Result<()> {
+        let mut last_progress = Instant::now();
+        let mut adjust = true;
+        loop {
             ensure!(!control.stopped(), "Stopped");
             ensure!(
                 !self.failed.load(Ordering::Acquire),
                 "Audio device disconnected"
             );
             let position = self.position.load(Ordering::Relaxed);
-            if position != self.reported && !self.sink.is_paused() {
+            let paused = self.sink.is_paused();
+            let seconds = (position >> 32) as f64 / 1000.;
+            if paused || position != self.reported {
+                last_progress = Instant::now();
+            }
+            if position != self.reported && !paused {
                 self.reported = position;
                 emit(Event::Audio {
-                    seconds: (position >> 32) as f64 / 1000.,
+                    seconds,
                     level: f32::from_bits(position as u32),
                 });
             }
+            if !paused {
+                if let Some(end) = queued {
+                    let buffered = if self.sink.empty() { 0. } else { end - seconds };
+                    if adjust && end > 0.45 {
+                        self.lookahead = next_lookahead(self.lookahead, buffered);
+                        adjust = false;
+                    }
+                    if buffered < self.lookahead && self.sink.len() < 24 {
+                        return Ok(());
+                    }
+                } else if self.sink.empty() {
+                    return Ok(());
+                }
+                ensure!(
+                    last_progress.elapsed() < Duration::from_secs(5),
+                    "Audio device stalled. Check your output and retry"
+                );
+            }
             thread::sleep(Duration::from_millis(12));
         }
-        ensure!(!control.stopped(), "Stopped");
-        Ok(())
     }
 }
 
@@ -255,7 +298,7 @@ impl Output {
             Destination::File(file) => file.write(data)?,
             Destination::Device(p) => {
                 // Bound lookahead so a paused reader cannot synthesize a whole book into RAM.
-                p.wait(control, 6, emit)?;
+                p.wait(control, Some(self.seconds), emit)?;
                 p.append(self.rate, self.seconds, data);
                 if self.seconds == 0. {
                     emit(Event::Audio {
@@ -300,7 +343,10 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
         req.model,
         req.voice,
         req.text.trim(),
-        |s| emit(Event::Status(s.into())),
+        |message| match message {
+            crate::engine::Message::Status(s) => emit(Event::Status(s.into())),
+            crate::engine::Message::Language(s) => emit(Event::Language(s.into())),
+        },
         |rate, samples| {
             if samples.is_empty() {
                 return Ok(());
@@ -321,7 +367,7 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
     match out.destination {
         Destination::File(file) => file.finish()?,
         Destination::Device(mut p) => {
-            p.wait(&req.control, 1, &emit)?;
+            p.wait(&req.control, None, &emit)?;
             // Let the audio device consume its last submitted hardware buffer.
             thread::sleep(Duration::from_millis(100));
         }
@@ -332,6 +378,20 @@ pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookahead_recovers_from_starvation_and_stays_bounded() {
+        let mut target = 0.45;
+        for _ in 0..20 {
+            target = next_lookahead(target, 0.02);
+        }
+        assert_eq!(target, 1.5);
+        assert_eq!(next_lookahead(target, 0.4), target);
+        for _ in 0..300 {
+            target = next_lookahead(target, 1.6);
+        }
+        assert_eq!(target, 0.45);
+    }
 
     #[test]
     fn meter_tracks_window_peaks_at_playback_time() {

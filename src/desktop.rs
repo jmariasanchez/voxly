@@ -62,6 +62,7 @@ pub struct State {
     status: String,
     error: bool,
     error_message: String,
+    language: String,
     shortcuts_unavailable: bool,
     elapsed: f64,
     levels: [f32; 32],
@@ -78,6 +79,7 @@ impl State {
         self.error = false;
         if self.phase == Phase::Idle {
             self.status.clear();
+            self.language.clear();
             self.elapsed = 0.;
         }
     }
@@ -205,6 +207,7 @@ impl State {
         self.elapsed = 0.;
         self.levels.fill(0.);
         self.error = false;
+        self.language.clear();
         self.status = "Preparing speech".into();
         self.phase = Phase::Preparing;
         self.export = output.is_some();
@@ -242,6 +245,7 @@ impl State {
     fn progress(&mut self, event: Event) {
         match event {
             Event::Status(message) => self.status = message,
+            Event::Language(message) => self.language = message,
             Event::Audio { seconds, level } => {
                 self.elapsed = seconds;
                 if self.playing_model == 0 {

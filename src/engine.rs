@@ -1,14 +1,18 @@
+use crate::{prepare::Dictionary, quality};
 use anyhow::{Context, Result, ensure};
 use ptts::{
     checkpoint::read_config,
-    preprocess::Lang,
-    synth::{Quant, SpeechOptions, Synth},
+    flow_lm::NormalRng,
+    preprocess::{Lang, Normalize},
+    synth::{Quant, Session, SpeechOptions, Synth},
+    tts_model::prepare_text_prompt,
 };
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tempfile::NamedTempFile;
@@ -255,6 +259,64 @@ fn load_local(
     build(dir, true, status, cancelled)
 }
 
+fn load_multilingual(
+    dir: &Path,
+    status: &mut impl FnMut(&str),
+    cancelled: &impl Fn() -> bool,
+) -> Result<Synth> {
+    // Optional noncommercial checkpoint, revision 6cd789ef4d045ecaaf164e8c49483f90f7346c48.
+    const MULTI: Asset = Asset {
+        name: "model.q8.gguf",
+        bytes: 74553568,
+        sha256: "96fa067813244e0c6c5997b98ec2596b65ec8574b14916b48e97db056ff97e27",
+    };
+    for asset in [&MULTI, &ASSETS[2]] {
+        let file = File::open(dir.join(asset.name))
+            .with_context(|| format!("Missing multilingual {}", asset.name))?;
+        ensure!(
+            asset.verify(file, io::sink(), |_| {}, cancelled)?,
+            "Invalid multilingual {}",
+            asset.name
+        );
+    }
+    let config = read_config(dir.join("config.json"))?;
+    ensure!(
+        ["en", "de", "es", "fr", "pt"]
+            .iter()
+            .all(|lang| config.languages.iter().any(|s| s == lang)),
+        "Expected the multilingual Phonon checkpoint"
+    );
+    build(dir, false, status, cancelled)
+}
+
+fn detected(text: &str) -> Option<whatlang::Lang> {
+    if text.chars().filter(|c| c.is_alphabetic()).take(24).count() < 24 {
+        return None;
+    }
+    whatlang::detect(text)
+        .filter(|i| i.is_reliable())
+        .map(|i| i.lang())
+}
+
+fn route(language: Option<whatlang::Lang>, multilingual: bool) -> Lang {
+    use whatlang::Lang as L;
+    if !multilingual {
+        return Lang::En;
+    }
+    match language {
+        Some(L::Spa) => Lang::Es,
+        Some(L::Fra) => Lang::Fr,
+        Some(L::Deu) => Lang::De,
+        Some(L::Por) => Lang::Pt,
+        _ => Lang::En,
+    }
+}
+
+pub enum Message<'a> {
+    Status(&'a str),
+    Language(&'a str),
+}
+
 fn build(
     dir: &Path,
     built_in: bool,
@@ -280,6 +342,7 @@ fn build(
 // Phonon normalizes and tokenizes the entire argument before returning audio.
 // Feed it one window at a time and let its own tokenizer handle model limits.
 const WINDOW: usize = 1024;
+const PHONON_TOKENS: usize = 50;
 
 fn passages(mut text: &str) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
@@ -300,11 +363,7 @@ fn passages(mut text: &str) -> impl Iterator<Item = &str> {
                 if i < WINDOW / 2 {
                     break;
                 }
-                if matches!(c, '\n' | '\r')
-                    || prefix[..i]
-                        .trim_end_matches(['"', '”', '’', ')'])
-                        .ends_with(['.', '!', '?', '。', '！', '？'])
-                {
+                if matches!(c, '\n' | '\r') || quality::sentence_end(&prefix[..i]) {
                     word = Some(i + c.len_utf8());
                     break;
                 }
@@ -320,7 +379,9 @@ fn passages(mut text: &str) -> impl Iterator<Item = &str> {
 #[derive(Default)]
 pub struct Engine {
     synth: [Option<Synth>; MODELS.len()],
+    multilingual: Option<Synth>,
     local: Option<PathBuf>,
+    workers: quality::Workers,
 }
 
 impl Engine {
@@ -331,12 +392,30 @@ impl Engine {
         }
     }
 
+    fn multilingual_session(
+        &mut self,
+        dir: &Path,
+        progress: &mut impl FnMut(Message<'_>),
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Arc<Session>> {
+        let synth = match &self.multilingual {
+            Some(synth) => synth,
+            None => self.multilingual.insert(load_multilingual(
+                dir,
+                &mut |s| progress(Message::Status(s)),
+                cancelled,
+            )?),
+        };
+        let options = SpeechOptions::default().voice("default");
+        Ok(Arc::new(synth.session_default(&options)?))
+    }
+
     pub fn speak(
         &mut self,
         model: usize,
         voice: usize,
         text: &str,
-        mut status: impl FnMut(&str),
+        mut progress: impl FnMut(Message<'_>),
         mut audio: impl FnMut(u32, &[f32]) -> Result<()>,
         cancelled: impl Fn() -> bool,
     ) -> Result<()> {
@@ -345,6 +424,11 @@ impl Engine {
         let voice = *model.voices.get(voice).context("Unknown Phonon voice")?;
         ensure!(!text.trim().is_empty(), "No text to speak");
         check(&cancelled)?;
+        let dictionary = Dictionary::load()?;
+        let multi_dir = std::env::var_os("VOX_MULTILINGUAL_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let mut status = |s: &str| progress(Message::Status(s));
         let slot = &mut self.synth[index];
         let synth = match slot {
             Some(synth) => synth,
@@ -364,29 +448,134 @@ impl Engine {
             .into_iter()
             .find(|name| name.eq_ignore_ascii_case(voice))
             .with_context(|| format!("Voice {voice} is not in this checkpoint"))?;
-        let session = synth
-            .session_default(&SpeechOptions::default().voice(voice))
-            .context("Cannot prepare voice")?;
-        for passage in passages(text).map(str::trim).filter(|s| !s.is_empty()) {
-            check(&cancelled)?;
-            let stream = session
-                .stream(passage)
-                .context("Cannot start speech generation")?;
-            let rate = stream.sample_rate();
-            // Dropping SpeechStream closes the decoder channels and joins its workers.
-            for chunk in stream {
+        let session = Arc::new(
+            synth
+                .session_default(&SpeechOptions::default().voice(voice))
+                .context("Cannot prepare voice")?,
+        );
+        let mut multi_session = None;
+        let mut spoken = false;
+        let mut previous_notice = "";
+        let unix_lines;
+        let text = if text.contains("\r\n") {
+            unix_lines = text.replace("\r\n", "\n");
+            &unix_lines
+        } else {
+            text
+        };
+        for paragraph in text.split("\n\n") {
+            let mut pause = spoken;
+            for passage in passages(paragraph) {
                 check(&cancelled)?;
-                audio(rate, &chunk.context("Phonon synthesis failed")?)?;
-                check(&cancelled)?;
+                let clean = dictionary.prepare(passage);
+                if clean.is_empty() {
+                    continue;
+                }
+                let language = detected(&clean);
+                let lang = route(language, multi_dir.is_some());
+                let (current, notice) =
+                    if let Some(dir) = multi_dir.as_deref().filter(|_| lang != Lang::En) {
+                        let current = match &multi_session {
+                            Some(session) => session,
+                            None => multi_session.insert(self.multilingual_session(
+                                dir,
+                                &mut progress,
+                                &cancelled,
+                            )?),
+                        };
+                        (current, "Multilingual · Noncommercial")
+                    } else if language.is_some_and(|l| l != whatlang::Lang::Eng) {
+                        (&session, "English voice · Check language")
+                    } else {
+                        (&session, "")
+                    };
+                if previous_notice != notice {
+                    progress(Message::Language(notice));
+                    previous_notice = notice;
+                }
+                let normalized = Normalize::for_lang(lang).apply(&clean);
+                let mut remaining = normalized.trim();
+                while !remaining.is_empty() {
+                    check(&cancelled)?;
+                    let (part, rest) = quality::segment(remaining, PHONON_TOKENS, |s| {
+                        Ok(current.tokenize(&prepare_text_prompt(s).0)?.len())
+                    })?;
+                    remaining = rest.trim_start();
+                    if !part.contains(char::is_alphanumeric) {
+                        continue;
+                    }
+                    let rate = current.sample_rate();
+                    if pause {
+                        audio(rate, &vec![0.; rate as usize * 15 / 100])?;
+                        pause = false;
+                    }
+                    speak_part(&self.workers, current, part, &mut audio, &cancelled)?;
+                    spoken = true;
+                }
             }
         }
+        ensure!(spoken, "No speakable words in this text");
         Ok(())
     }
+}
+
+fn speak_part(
+    workers: &quality::Workers,
+    session: &Arc<Session>,
+    part: &str,
+    audio: &mut impl FnMut(u32, &[f32]) -> Result<()>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<()> {
+    let (prompt, tail) = prepare_text_prompt(part);
+    let tokens = session.tokenize(&prompt)?;
+    let rate = session.sample_rate();
+    let session = session.clone();
+    workers.stream(
+        rate,
+        move |attempt| {
+            let noise = NormalRng::new(0.3, 4242424242424242 + u64::from(attempt))?;
+            Ok(session
+                .stream_tokens(tokens.clone(), tail, Box::new(noise))?
+                .map(|chunk| chunk.context("Phonon synthesis failed")))
+        },
+        |samples| audio(rate, samples),
+        cancelled,
+        Duration::from_secs(20),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_routing_requires_confident_text_and_opt_in() {
+        use whatlang::Lang as L;
+        assert_eq!(detected("Hola, 23!"), None);
+        let spanish = detected(
+            "Esta es una historia sobre las familias que viven en el campo y los animales que cuidan todos los días.",
+        );
+        assert_eq!(spanish, Some(L::Spa));
+        assert_eq!(route(spanish, false), Lang::En);
+        for (language, expected) in [
+            (L::Spa, Lang::Es),
+            (L::Fra, Lang::Fr),
+            (L::Deu, Lang::De),
+            (L::Por, Lang::Pt),
+            (L::Ita, Lang::En),
+        ] {
+            assert_eq!(route(Some(language), true), expected);
+        }
+        assert_eq!(route(None, true), Lang::En);
+    }
+
+    #[test]
+    fn multilingual_checkpoint_must_be_present_locally() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert!(load_multilingual(dir.path(), &mut |_| panic!(), &|| false).is_err());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        Ok(())
+    }
 
     #[test]
     fn long_passages_preserve_every_byte_in_order() {

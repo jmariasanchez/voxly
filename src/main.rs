@@ -3,13 +3,17 @@ mod desktop;
 mod engine;
 mod instance;
 mod platform;
+mod prepare;
+mod quality;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use platform::Action;
 use std::{
+    cell::OnceCell,
     io::{self, Read},
     path::PathBuf,
+    time::Instant,
 };
 
 #[derive(Parser)]
@@ -39,6 +43,9 @@ enum Command {
         /// Voice name from `vox models`.
         #[arg(short, long)]
         voice: Option<String>,
+        /// Report time to first audio and total time as JSON on stderr.
+        #[arg(long, requires = "output")]
+        metrics: bool,
     },
     /// Show model IDs, licenses, and voices.
     Models,
@@ -62,6 +69,7 @@ fn main() -> Result<()> {
             speed,
             model,
             voice,
+            metrics,
         }) => {
             let model = engine::MODELS
                 .iter()
@@ -93,11 +101,29 @@ fn main() -> Result<()> {
                 output,
                 control: Default::default(),
             };
-            let seconds = audio::run(&mut engine::Engine::default(), &request, |event| {
-                if let audio::Event::Status(message) = event {
-                    eprintln!("{message}")
-                }
-            })?;
+            let start = Instant::now();
+            let first = OnceCell::new();
+            let seconds = audio::run(
+                &mut engine::Engine::default(),
+                &request,
+                |event| match event {
+                    audio::Event::Status(message) | audio::Event::Language(message) => {
+                        if !message.is_empty() {
+                            eprintln!("{message}");
+                        }
+                    }
+                    audio::Event::Audio { .. } => {
+                        first.get_or_init(|| start.elapsed().as_secs_f64() * 1000.);
+                    }
+                },
+            )?;
+            if metrics {
+                let timing = serde_json::json!({
+                    "first_audio_ms": first.get(),
+                    "synthesis_ms": start.elapsed().as_secs_f64() * 1000.,
+                });
+                eprintln!("VOX_METRICS {timing}");
+            }
             eprintln!("{seconds:.2} s of audio");
         }
         Some(Command::Models) => {

@@ -544,7 +544,9 @@ fn footer(s: &State, p: Palette, compact: bool) -> El {
                     .on_press(|_: &mut State, tx: &mut Tx| tx.quit()),
             );
     }
-    let message = if s.status.is_empty() {
+    let message = if s.phase != Phase::Idle && !s.language.is_empty() {
+        s.language.clone()
+    } else if s.status.is_empty() {
         match (s.prefs.model, s.cached) {
             (0, true) => "On device".to_string(),
             (0, false) => "65 MB download on first use".to_string(),
