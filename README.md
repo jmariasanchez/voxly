@@ -19,7 +19,13 @@ Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired 
 2. Set the speed between **0.5× and 2.5×** before or during a reading. Speed changes preserve pitch and take effect on newly generated phrases. Click the speed value to reset it to **1.0×**. To save audio instead, choose **Export WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
 3. Select text in another app and use the global shortcut. If the source app doesn't expose a selection, copy it and choose **Read clipboard** in the tray or menu bar. Vox never sends a synthetic Copy command.
 
-Start typing or paste directly into the empty reader. You can also drop one UTF-8 `.txt` or `.md` file onto the page or use **Open text**. Markdown is read as plain text. File imports are undoable, and **Undo clear** restores a cleared draft.
+Start typing, paste text, or use **Open file**. You can also drop a single file onto the page. File imports are undoable, and **Undo clear** restores a cleared draft.
+
+### Documents and web articles
+
+- **PDF and EPUB:** Vox extracts selectable text from PDFs and follows EPUB reading order. It does not perform OCR or support encrypted books. Multi-column PDFs can read out of order. The file limit is 64 MiB, with a 2 MiB limit on extracted text.
+- **Web:** Copy article content in your browser, then choose **Paste article** in the empty reader. Vox uses clipboard HTML if available, otherwise plain text. You can also open a saved `.html` or `.htm` page. It prefers article content over menus and sidebars, without fetching links or running scripts. HTML is limited to 8 MiB. TXT, Markdown and HTML input must be UTF-8.
+- **Cleanup:** Toggle **Cleanup on** in the reader before starting a reading. This skips common English web clutter, URLs, numeric citations and repeated page headers for drafts, selections, clipboard, queued snapshots and exports. It leaves the editor unchanged. **Paste article** applies cleanup directly to the import. Review the result when numbers, URLs or repeated lines matter. The rules are heuristic and off by default for ordinary readings.
 
 **Long reads:** Selections, clipboard text, drafts and stdin support up to **2 MiB of UTF-8 text** per request. Desktop playback indexes the text first, then synthesizes one passage at a time. Pause, Resume and Stop control the entire reading. For very long exports, split the document before the WAV reaches 4 GiB (about 24 hours of audio).
 
@@ -27,13 +33,22 @@ The toolbar shows a word count and an estimated listening time at your chosen sp
 
 <p align="center"><img src="docs/player.png" width="292" alt="Floating player with live waveform, elapsed time, pause and stop"></p>
 
-Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit Vox** ends the process and discards the draft. Vox does not save a reading history.
+Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit Vox** discards the unsaved draft and queue. Vox does not automatically save a history.
 
 ### Read along
 
-**Read aloud** opens a scrolling view of your draft. Vox highlights the phrase reaching the player, not the next one being generated. Click a sentence to start there. If paused, click a sentence and then **Resume**. Scroll away to browse without interrupting the voice, then click **Follow voice** to return.
+**Read aloud** opens a scrolling view of your draft. Vox highlights the current word against the playback clock. Phonon doesn't supply word timestamps, so Vox estimates boundaries from the duration and quiet spots of each synthesized phrase. Timing resets at every phrase. The progress bar uses elapsed playback and estimated remaining time, not the number of sentences. Skipped text and ungenerated speech are estimated at 185 words per minute adjusted for speed.
+
+Click a sentence to start there. If paused, click a sentence and then **Resume**. Scroll away to browse without interrupting the voice, then click **Follow voice** to return.
 
 Selections and clipboard readings stay hidden until you choose **Read along**. Switch between the transcript and your editable draft with **Cmd + L** on macOS or **Ctrl + L** on Linux. Edits do not change a reading in progress. The transcript reflects text cleanup and pronunciation rules. Long sentences can span several phrases or be split at passage boundaries.
+
+### Library, bookmarks and sleep
+
+- **Queue** → **+ Draft** adds a snapshot of the current draft. Open or paste another document and repeat. **Play queue** starts the first entry and advances after natural completion. The queue lasts only for this session.
+- **Save draft** explicitly saves a full text snapshot. The bookmark icon in **Read along** or **Bookmark** in the Library saves the current reading and sentence. A saved book remembers its position across restarts. Use **Resume**, **Restart**, or a bookmarked sentence. Completing a book resets its resume position but keeps bookmarks. Saved readings use your current voice and speed. Selections and clipboard playback cannot be bookmarked directly.
+- Saved text and sentence positions are **local plaintext**, not encrypted. The private `shelf.json` file is under `~/Library/Application Support/vox/` on macOS or `$XDG_DATA_HOME/vox/` (normally `~/.local/share/vox/`) on Linux. **Forget** removes the saved copy, not a separate draft or queue item. Each list holds up to 32 entries and 8 MiB total, with 16 bookmarks per saved book.
+- **Sleep timer** stops playback after 15, 30 or 60 minutes, even with the reader closed. It does not stop a WAV export. Choose **Off** to cancel it.
 
 ### Continuing a long read
 
@@ -62,9 +77,11 @@ Vox resumes from the last reported playback position, not the end of the generat
 | Pause or resume globally | Ctrl + Option + Space | Ctrl + Alt + Space |
 | Read, pause or resume in the reader | Cmd + Enter | Ctrl + Enter |
 | Switch between read-along and draft during playback | Cmd + L | Ctrl + L |
+| Open or close Library | Cmd + U | Ctrl + U |
+| Save book and bookmark sentence in read-along | Cmd + B | Ctrl + B |
 | Rewind 15 seconds | Cmd + J | Ctrl + J |
 | Previous / next paragraph | Cmd + [ / Cmd + ] | Ctrl + [ / Ctrl + ] |
-| Open text | Cmd + O | Ctrl + O |
+| Open file | Cmd + O | Ctrl + O |
 | Export WAV | Cmd + S | Ctrl + S |
 | Settings | Cmd + , | Ctrl + , |
 | Stop from the reader | Esc | Esc |
@@ -128,10 +145,12 @@ Use the built executable in place of `vox` if it is not on `PATH`. `say` runs in
 vox models
 vox say 'A short listening test.'
 vox say --speed 125 --output chapter.wav < chapter.txt
+vox extract --clean chapter.pdf
+vox say --file book.epub --clean --output book.wav
 printf '%s\n' 'This stays on the computer.' | vox say -o example.wav
 ```
 
-Speed is a percentage from 50 to 250. Use stdin instead of command-line arguments for sensitive text to avoid shell history and process listings. These commands send actions to the running desktop app, not to standalone `vox say` processes:
+`extract` writes text to stdout without loading a speech model. The player and WAV exporter use the same sentence, phrase and speed boundaries, but separate synthesis runs need not produce identical samples. Speed is a percentage from 50 to 250. Use stdin instead of command-line arguments for sensitive text to avoid shell history and process listings. These commands send actions to the running desktop app, not to standalone `vox say` processes:
 
 ```sh
 vox selection
@@ -162,7 +181,7 @@ Vox checks pinned sizes and SHA-256 digests before publishing the default files 
 | Model cache | `~/Library/Caches/vox/` | `~/.cache/vox/` |
 | Preferences | `~/Library/Application Support/vox/preferences.json` | `~/.config/vox/preferences.json` |
 
-Linux respects `XDG_CACHE_HOME` and `XDG_CONFIG_HOME`. Preferences store model, voice, speed, appearance, text size, floating player visibility and the optional checkpoint folder. Desktop control uses a local Unix socket with single-byte commands. No text or audio is sent to the model host.
+Linux respects `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Preferences store model, voice, speed, article cleanup, appearance, text size, floating player visibility and the optional checkpoint folder. Desktop control uses a local Unix socket with single-byte commands. No text or audio is sent to the model host.
 
 ### Pronunciation and long documents
 
@@ -174,7 +193,7 @@ VOX_DICTIONARY='{"SQL":"sequel"}' vox say 'The SQL query finished.'
 
 Matches are case-sensitive whole words, applied once before normalization. Use one word per key (up to 64 UTF-8 bytes) and up to 128 bytes per spoken form. The file limit is 64 KiB. If replacements would add over 3 KiB to a passage, Vox keeps that passage without substitutions.
 
-Vox works in 1 KiB windows, then fits normalized text to **50 Phonon tokens** per phrase using the actual tokenizer. It prefers sentences, then clauses and whole words. Blank lines add a short pause. Playback adjusts its buffer target between 0.45 and 1.5 seconds. If a phrase fails before any audio is sent, Vox retries once with a different seed. It never automatically repeats an audible prefix. Sustained silence, clipping, invalid samples or a stalled generator stop the read with an error instead of publishing a partial WAV.
+Vox works in 1 KiB windows, then fits normalized text to **50 Phonon tokens** per phrase using the actual tokenizer. It prefers sentences, then clauses and whole words. Blank lines add a short pause. The desktop reader and WAV exporter use the same sentence and phrase boundaries. For word timing, the desktop reader decodes a phrase before playing it. Playback adjusts its buffer target between 0.45 and 1.5 seconds. If a phrase fails before any audio is sent, Vox retries once with a different seed. It never automatically repeats an audible prefix. Sustained silence, clipping, invalid samples or a stalled generator stop the read with an error instead of publishing a partial WAV.
 
 **Language selection:** By default the chosen English voice stays active. A language hint appears when a passage looks non-English. Short or ambiguous passages keep the English voice. To opt into automatic routing for Spanish, French, German and Portuguese, launch Vox with `VOX_MULTILINGUAL_DIR` pointing at a trusted local [Phonon 40M multilingual checkpoint](https://huggingface.co/gradium/phonon-40m-multilingual/tree/6cd789ef4d045ecaaf164e8c49483f90f7346c48). This gated model is for noncommercial use only. Obtain `model.q8.gguf`, `default-voice.safetensors`, `config.json` and `tokenizer.json` from that revision. Vox verifies the weights and voice locally and never downloads this model. Routing is per passage, not per word, and can misclassify mixed languages. Gated voice synthesis has not been tested.
 
