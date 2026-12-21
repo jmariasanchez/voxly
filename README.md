@@ -16,7 +16,7 @@ Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired 
 ## First run
 
 1. [Build for your desktop](#build). Launch Vox and choose **Try sample → Read aloud**. The first request downloads about 65 MB from Hugging Face. You can follow progress in the reader or floating player. After that, the default voice works offline as long as the cache is intact.
-2. Set the speed between **0.5× and 2.5×** before starting playback. Speed changes preserve pitch. Click the speed value to reset it to **1.0×**. To save audio instead, choose **Export WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
+2. Set the speed between **0.5× and 2.5×** before or during a reading. Speed changes preserve pitch and take effect on newly generated phrases. Click the speed value to reset it to **1.0×**. To save audio instead, choose **Export WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
 3. Select text in another app and use the global shortcut. If the source app doesn't expose a selection, copy it and choose **Read clipboard** in the tray or menu bar. Vox never sends a synthetic Copy command.
 
 Start typing or paste directly into the empty reader. You can also drop one UTF-8 `.txt` or `.md` file onto the page or use **Open text**. Markdown is read as plain text. File imports are undoable, and **Undo clear** restores a cleared draft.
@@ -28,6 +28,14 @@ The toolbar shows a word count and an estimated listening time at your chosen sp
 <p align="center"><img src="docs/player.png" width="292" alt="Floating player with live waveform, elapsed time, pause and stop"></p>
 
 Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit Vox** ends the process and discards the draft. Vox does not save a reading history.
+
+### Continuing a long read
+
+- **Switch headphones:** Press **Stop**, change the system's default output, then click **Resume** in the footer. If the audio device reports a disconnect, Vox waits for the same explicit action. You can also use the global pause/resume shortcut or `vox toggle`. There is no need to reselect the text. **Read aloud** starts the draft instead.
+- **Find your place:** Rewind 15 seconds in the reader or floating player. Previous and next jump between blank-line-separated paragraphs. Jumping resets the elapsed clock and rewind range. Seeking while paused keeps playback paused.
+- **Forget a selection:** Click **×** beside **Resume**. Vox keeps just one reading in memory, including the text, original voice and pronunciation rules, and up to 60 seconds of completed source audio. Finishing, starting another request (including preview or export), or quitting also discards it. Previews and exports are not resumable.
+
+Vox resumes from the last reported playback position, not the end of the generated buffer. Device latency and regenerating an incomplete or evicted phrase can cause a small timing difference. If the operating system silently reroutes audio instead of reporting a disconnect, stop playback before changing outputs.
 
 ## Voices and appearance
 
@@ -47,6 +55,8 @@ Closing the window keeps the player and shortcuts running. Click the floating ti
 | Read selection globally | Ctrl + Option + V | Ctrl + Alt + V |
 | Pause or resume globally | Ctrl + Option + Space | Ctrl + Alt + Space |
 | Read, pause or resume in the reader | Cmd + Enter | Ctrl + Enter |
+| Rewind 15 seconds | Cmd + J | Ctrl + J |
+| Previous / next paragraph | Cmd + [ / Cmd + ] | Ctrl + [ / Ctrl + ] |
 | Open text | Cmd + O | Ctrl + O |
 | Export WAV | Cmd + S | Ctrl + S |
 | Settings | Cmd + , | Ctrl + , |
@@ -57,7 +67,7 @@ When a request is preparing or exporting, the primary reader control cancels it 
 
 ### Desktop permissions and fallbacks
 
-- **macOS:** For selection in other apps, enable Vox in **System Settings → Privacy & Security → Accessibility**. If running the binary from a terminal, macOS may attribute the request to that terminal. Rebuilding the ad hoc signed app may require granting access again. Some apps do not expose selected text via Accessibility. The reader and clipboard action do not require selection access.
+- **macOS:** For selection in other apps, enable Vox in **System Settings → Privacy & Security → Accessibility**. If running the binary from a terminal, macOS may attribute the request to that terminal. Rebuilding the ad hoc signed app may require granting access again. Vox refuses fields identified as secure by Accessibility and discards selections if focus moves during capture. Some apps do not expose selected text. The reader and clipboard action do not require selection access.
 - **X11:** Selection uses PRIMARY, not CLIPBOARD. The last PRIMARY owner may still provide text after you move focus. Global shortcuts must not already be bound to another application.
 - **Wayland:** Allow the desktop shortcut portal request if available. Some compositors lack a global shortcut portal, primary selection, or floating overlay support. If the shortcut is unavailable, bind `vox selection` and `vox toggle` in the compositor. Use `vox clipboard` after copying when PRIMARY isn't available. These commands require a running Vox desktop process in the same session.
 - **Linux tray and dialogs:** The tray needs a StatusNotifier host. File choosers need a working desktop portal and backend. If there is no tray, run `vox` to reopen the reader or `vox quit` to exit.
@@ -168,7 +178,7 @@ See the [speech quality suite](tests/quality/README.md) for hard sentences, long
 The Rust suite includes [Hegel](https://hegel.dev/) properties. For a larger generated run and a separate [TLA+ playback check](tests/formal/README.md), run:
 
 ```sh
-HEGEL_TEST_CASES=2000 HEGEL_SEED=20261221 cargo test --release --locked properties::
+HEGEL_TEST_CASES=2000 HEGEL_SEED=20261221 cargo test --release --locked
 tests/formal/check.sh  # Java, downloads the pinned TLC jar on first use
 ```
 

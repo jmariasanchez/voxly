@@ -26,6 +26,8 @@ if [[ ! -f $jar && -z ${TLA2TOOLS_JAR:-} ]]; then
 fi
 [[ $jar = /* ]] || jar="$PWD/$jar"
 verify "$jar"
-cp tests/formal/Playback.{tla,cfg} "$work/"
+cp tests/formal/{Playback,Resume}.{tla,cfg} "$work/"
 cd "$work"
-exec java -Xmx1g -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -config Playback.cfg Playback
+for spec in Playback Resume; do
+    java -Xmx1g -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers 1 -config "$spec.cfg" "$spec"
+done

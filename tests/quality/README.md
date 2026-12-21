@@ -38,15 +38,24 @@ VOX_WHISPER_MODEL=/path/to/ggml-tiny.en.bin \
 
 Any local executable accepting the WAV path and writing plain text to stdout can replace the adapter. Word error rate (WER) counts insertions, deletions and substitutions relative to `reference` or, by default, `text`. The corpus rate weights by reference length. Empty transcripts fail. Alignment is limited to 2,000 edits per case. Case, apostrophes and punctuation are normalized, but different ways of writing numbers can still register as errors. A transcription error is not necessarily a synthesis error. Check the corresponding audio before changing normalization. Use `--max-wer` only with a calibrated reference set.
 
+## Replaying a cached phrase
+
+```sh
+VOX_TEST_PHONON=1 cargo test --release --locked seek_preserves
+```
+
+This opt-in test uses the real 31M checkpoint. It changes speed from 1.0× to 1.4×, seeks half a second into the second paragraph and compares every remaining PCM sample with the uninterrupted WAV. Without the environment variable the same test uses a synthetic signal. This checks cached audio and timing, not the accuracy of a physical speaker clock.
+
 ## Linux playback and recovery
 
 Run the [X11 smoke test](../../README.md#verification) first. In the same environment, add `util-linux` for `mcookie`, plus Xvfb and `xauth` if not provided by `xvfb-run`. Use a short, writable `TMPDIR` for Unix sockets.
 
 ```sh
 tests/quality/stress-x11.sh target/release/vox
+tests/quality/resume-x11.sh target/release/vox
 ```
 
-The script starts its own display and PulseAudio null sink, replaces a long PRIMARY selection ten times, toggles playback, stops, shuts down only the private server, then verifies a fresh read after restart. It does not test headphones, Bluetooth, or seamless resumption of a disconnected device.
+Each script starts its own display and PulseAudio null sink. The stress test replaces a long PRIMARY selection ten times, toggles playback, stops, shuts down only the private server, then verifies a fresh read after restart. The resume test disconnects the private sink during playback, empties PRIMARY and verifies that `vox toggle` restores the stream after restart. It exercises paragraph and rewind shortcuts. Inspect the optional `scrot` captures for the elapsed clock and paragraph number. Neither test uses physical headphones or checks Bluetooth routing.
 
 ## Development measurements
 
