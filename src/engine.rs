@@ -277,6 +277,46 @@ fn build(
     builder.build().context("Cannot load Phonon checkpoint")
 }
 
+// Phonon normalizes and tokenizes the entire argument before returning audio.
+// Feed it one window at a time and let its own tokenizer handle model limits.
+const WINDOW: usize = 1024;
+
+fn passages(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = text.floor_char_boundary(WINDOW);
+        if end < text.len() {
+            let prefix = &text[..end];
+            // Keep each separator with the preceding word rather than starting
+            // the next passage with whitespace.
+            let mut word = None;
+            for (i, c) in prefix.char_indices().rev() {
+                if !c.is_whitespace() {
+                    continue;
+                }
+                word.get_or_insert(i + c.len_utf8());
+                if i < WINDOW / 2 {
+                    break;
+                }
+                if matches!(c, '\n' | '\r')
+                    || prefix[..i]
+                        .trim_end_matches(['"', '”', '’', ')'])
+                        .ends_with(['.', '!', '?', '。', '！', '？'])
+                {
+                    word = Some(i + c.len_utf8());
+                    break;
+                }
+            }
+            end = word.unwrap_or(end);
+        }
+        let (part, rest) = text.split_at(end);
+        text = rest;
+        Some(part)
+    })
+}
+
 #[derive(Default)]
 pub struct Engine {
     synth: [Option<Synth>; MODELS.len()],
@@ -324,15 +364,21 @@ impl Engine {
             .into_iter()
             .find(|name| name.eq_ignore_ascii_case(voice))
             .with_context(|| format!("Voice {voice} is not in this checkpoint"))?;
-        let stream = synth
-            .stream_with(text, &SpeechOptions::default().voice(voice))
-            .context("Cannot start speech generation")?;
-        let rate = stream.sample_rate();
-        // Dropping SpeechStream closes the decoder channels and joins its workers.
-        for chunk in stream {
+        let session = synth
+            .session_default(&SpeechOptions::default().voice(voice))
+            .context("Cannot prepare voice")?;
+        for passage in passages(text).map(str::trim).filter(|s| !s.is_empty()) {
             check(&cancelled)?;
-            audio(rate, &chunk.context("Phonon synthesis failed")?)?;
-            check(&cancelled)?;
+            let stream = session
+                .stream(passage)
+                .context("Cannot start speech generation")?;
+            let rate = stream.sample_rate();
+            // Dropping SpeechStream closes the decoder channels and joins its workers.
+            for chunk in stream {
+                check(&cancelled)?;
+                audio(rate, &chunk.context("Phonon synthesis failed")?)?;
+                check(&cancelled)?;
+            }
         }
         Ok(())
     }
@@ -341,6 +387,30 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_passages_preserve_every_byte_in_order() {
+        for text in [
+            "a short sentence".to_string(),
+            "A paragraph.\n\nAnother café with tea! \t".repeat(6000),
+            "no punctuation here ".repeat(12000),
+            "界🎧".repeat(40000),
+            " ".repeat(crate::audio::MAX_BYTES),
+        ] {
+            assert!(passages(&text).all(|s| !s.is_empty() && s.len() <= WINDOW));
+            assert_eq!(passages(&text).collect::<String>(), text);
+        }
+        assert_eq!(passages("").next(), None);
+    }
+
+    #[test]
+    fn passages_prefer_sentence_ends_then_whole_words() {
+        let first = format!("{}Finished.” ", "word ".repeat(140));
+        let text = format!("{first}{}", "price 2.75 now ".repeat(100));
+        assert_eq!(passages(&text).next(), Some(first.as_str()));
+        let words = "word ".repeat(300);
+        assert!(passages(&words).next().unwrap().ends_with("word "));
+    }
     const FILE: Asset = Asset {
         name: "sample",
         bytes: 3,

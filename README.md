@@ -19,7 +19,9 @@ Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired 
 2. Set the speed between **0.5× and 2.5×** before starting playback. Speed changes preserve pitch. Click the speed value to reset it to **1.0×**. To save audio instead, choose **Export WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
 3. Select text in another app and use the global shortcut. If the source app doesn't expose a selection, copy it and choose **Read clipboard** in the tray or menu bar. Vox never sends a synthetic Copy command.
 
-Start typing or paste directly into the empty reader. You can also drop one UTF-8 `.txt` or `.md` file onto the page or use **Open text**. The input limit is 128 KiB. Markdown is read as plain text. File imports are undoable, and **Undo clear** restores a cleared draft.
+Start typing or paste directly into the empty reader. You can also drop one UTF-8 `.txt` or `.md` file onto the page or use **Open text**. Markdown is read as plain text. File imports are undoable, and **Undo clear** restores a cleared draft.
+
+**Long reads:** Selections, clipboard text, drafts and stdin support up to **2 MiB of UTF-8 text** per request. Vox prepares one passage at a time, preferring sentence and paragraph breaks. Playback starts without waiting for the whole document, and Pause, Resume and Stop control the entire reading. For very long exports, split the document before the WAV reaches 4 GiB (about 24 hours of audio).
 
 The toolbar shows a word count and an estimated listening time at your chosen speed. **Read aloud** and **Export WAV** use the whole draft. The selection shortcut reads only the highlighted portion when the reader has focus. Starting another selection replaces the current playback or export.
 
@@ -153,9 +155,12 @@ cargo test --release --locked
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo build --release --locked
 tests/speech.sh target/release/vox
+tests/long-speech.sh target/release/vox
 ```
 
-The Rust suite needs no display, audio hardware or model download. The last check uses Python 3's standard library and the actual 31M model. It exercises stdin, WAV structure, signal level, duration at two speeds, invalid input and overwrite protection. It prints the temporary output directory for inspection. On NixOS you can also run `tests/speech.sh ./result/bin/vox` with Python 3 available.
+The Rust suite needs no display, audio hardware or model download. The speech scripts use Python 3's standard library and the actual 31M model. They exercise stdin, WAV structure, signal level, duration at two speeds, invalid input and overwrite protection. The long check separates 252 words with enough whitespace to cross the old 128 KiB boundary, checks the end of the WAV and verifies rejection above 2 MiB. Each prints the temporary output directory for inspection.
+
+To check browser selection on macOS, open `tests/selection.html` locally in Comet or Chrome. Test both **Short sample** and **Long sample** (224,999 bytes). Once the page highlights the sample, press **Ctrl + Option + V** without switching windows. Pause and resume with **Ctrl + Option + Space**, then stop in the floating player. No Copy command is needed.
 
 For a Linux desktop smoke test, warm the model cache with the speech test first. `tests/desktop-x11.sh` uses Xvfb, xdotool, xclip, scrot, PulseAudio and the ALSA Pulse plugin. It checks that keyboard playback and selection bring up the player, stopping hides it, and the clipboard survives. Inspect `reader.png`, `paused.png` and `settings.png` in the printed directory for the draft, paused controls and compact layout. On the tested NixOS host:
 
@@ -174,7 +179,7 @@ nix-shell -p xvfb-run xdotool scrot pulseaudio alsa-plugins xclip --run '
 
 | Environment | Checks performed |
 | --- | --- |
-| Both native builds | Locked release build, 29 Rust tests per platform, strict Clippy, real 31M model download and cached synthesis, WAV and negative CLI checks. The test sentence at 2× was half the normal duration on both platforms. |
+| Both native builds | Locked release build, 31 Rust tests per platform, strict Clippy, real 31M model download and cached synthesis, WAV and negative CLI checks. The test sentence at 2× was half the normal duration on both platforms. |
 | Reader and player | Rune tests for paste, file drop, undo, preview isolation, export protection and playback levels. Native light and dark layouts on both platforms, including 600 × 530 and 780 × 650 on X11 and a large Retina window on macOS. |
 | macOS, Apple Silicon | Rustfmt and ShellCheck, plist and code signature checks, library linkage, ZIP extraction and signature verification, Launch Services startup, native UTF-8 import and 9.28-second WAV export, shortcut capture from a separate AppKit text view and the focused draft, HUD controls, background close and reopen. |
 | NixOS, x86-64 | Cargo shell and sandboxed `nix-build` with tests, repeated build with identical output path, isolated user-prefix installation and desktop entry validation. The packaged reader ran without the development shell's library path. |

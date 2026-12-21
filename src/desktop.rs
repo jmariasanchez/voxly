@@ -99,7 +99,7 @@ impl State {
         if value.len() + self.editor.text.len() - self.editor.selected().len()
             > crate::audio::MAX_BYTES
         {
-            return self.problem("Paste a shorter passage. The reader holds up to 128 KiB.".into());
+            return self.problem(crate::audio::TOO_LONG.into());
         }
         self.editor.insert(value);
         self.reset_message();
@@ -354,9 +354,7 @@ impl State {
             f.take(crate::audio::MAX_BYTES as u64 + 1)
                 .read_to_string(&mut value)
         }) {
-            Ok(n) if n > crate::audio::MAX_BYTES => {
-                self.problem("Choose a file up to 128 KiB.".into())
-            }
+            Ok(n) if n > crate::audio::MAX_BYTES => self.problem(crate::audio::TOO_LONG.into()),
             Ok(_) if value.trim().is_empty() => self.problem("This file contains no text.".into()),
             Ok(_) => {
                 self.editor.set_selection(0, self.editor.text.len());

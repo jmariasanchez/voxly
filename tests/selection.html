@@ -8,6 +8,7 @@
   button { font: inherit; padding: 4px 12px; }
 </style>
 <h1>Vox selection test</h1>
+<p><a href="#short">Short sample</a> · <a href="#long">Long sample (224,999 bytes)</a></p>
 <p id="test">Read this <strong>short sample</strong> in the browser. This selection is only for testing.</p>
 <p>Unselected text.</p>
 <ol>
@@ -26,6 +27,11 @@
     document.title = 'Vox sample selection ' + selection.toString().length;
   }
 
+  if (location.hash === '#long') {
+    const sample = document.querySelector('#test');
+    sample.textContent = Array(3000).fill(sample.textContent).join(' ');
+  }
+  window.addEventListener('hashchange', () => location.reload());
   window.addEventListener('load', () => setTimeout(selectSample, 350), { once: true });
   document.querySelector('button').addEventListener('click', selectSample);
 </script>

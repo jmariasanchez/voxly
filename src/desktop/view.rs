@@ -162,7 +162,16 @@ fn rule(p: Palette) -> El {
 }
 fn clock(seconds: f64) -> String {
     let seconds = seconds as u64;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
+    if seconds < 3600 {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    } else {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    }
 }
 fn keycap(p: Palette, key: &str) -> El {
     row()

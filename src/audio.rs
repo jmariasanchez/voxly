@@ -16,7 +16,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-pub const MAX_BYTES: usize = 128 * 1024;
+pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub const TOO_LONG: &str = "Text exceeds 2 MiB. Read a shorter section.";
 
 #[derive(Default)]
 pub struct Control {
@@ -91,6 +92,11 @@ impl Export {
     }
 
     fn write(&mut self, data: &[f32]) -> Result<()> {
+        // The RIFF size field includes 36 bytes of headers plus mono PCM16.
+        ensure!(
+            self.wav.len() as usize + data.len() <= (u32::MAX as usize - 36) / 2,
+            "WAV exceeds 4 GiB. Export shorter sections separately."
+        );
         for &x in data {
             self.wav
                 .write_sample((x.clamp(-1., 1.) * 32767.).round() as i16)?;
@@ -278,10 +284,7 @@ impl Output {
 
 pub fn run(engine: &mut Engine, req: &Request, emit: impl Fn(Event)) -> Result<f64> {
     ensure!(!req.text.trim().is_empty(), "Enter some text first");
-    ensure!(
-        req.text.len() <= MAX_BYTES,
-        "Text exceeds 128 KiB. Read a shorter section"
-    );
+    ensure!(req.text.len() <= MAX_BYTES, TOO_LONG);
     ensure!(
         (50..=250).contains(&req.speed),
         "Speed must be 50 to 250 percent"
