@@ -52,26 +52,68 @@ def word_errors(reference, transcript):
     a, b = words(reference), words(transcript)
     if not a:
         raise ValueError('no reference words')
-    # Exact Levenshtein wavefront: keep only the furthest reference position
-    # per diagonal at each edit cost, with counts instead of a traceback matrix.
-    front = {0: (0, 0, 0)}
+    # Store each winning edit and its pre-match endpoint in one integer.
+    # Traceback costs O(edits**2), not O(reference * transcript).
+    trace = []
+    front = {0: 0}
     for edits in range(2001):
         following = {}
-        for k, (i, ins, dels) in front.items():
+        layer = array('I', [0]) * (2 * edits + 1)
+        trace.append(layer)
+        for k, entry in front.items():
+            layer[k] = entry
+            i = entry >> 2
             j = i - k
             while i < len(a) and j < len(b) and a[i] == b[j]:
                 i += 1
                 j += 1
             if i == len(a) and j == len(b):
-                return dict(wer=edits / len(a), reference_words=len(a), insertions=ins,
-                            deletions=dels, substitutions=edits - ins - dels)
+                return alignment_metrics(a, b, trace)
             for di, dj in ((1, 1), (0, 1), (1, 0)):
                 if i + di <= len(a) and j + dj <= len(b):
                     key = k + di - dj
-                    if key not in following or following[key][0] < i + di:
-                        following[key] = (i + di, ins + 1 - di, dels + 1 - dj)
+                    if key not in following or following[key] >> 2 < i + di:
+                        following[key] = ((i + di) << 2) | (di << 1) | dj
         front = following
     raise ValueError('WER exceeds 2000-edit work limit, split the case')
+
+
+def alignment_metrics(a, b, trace):
+    edits = len(trace) - 1
+    result = dict(wer=edits / len(a), reference_words=len(a), insertions=0,
+                  deletions=0, substitutions=0, skipped_words=0, repeated_words=0,
+                  skipped_phrases=0, repeated_phrases=0)
+    k = len(a) - len(b)
+    runs = []
+    for layer in reversed(trace[1:]):
+        entry = layer[k]
+        i, op = divmod(entry, 4)
+        j = i - k
+        di, dj = divmod(op, 2)
+        k -= di - dj
+        result[('', 'insertions', 'deletions', 'substitutions')[op]] += 1
+        if op == 3:
+            continue
+        end = i if di else j
+        if runs and runs[-1][:2] == (op, end):
+            end = runs.pop()[2]
+        runs.append((op, (i if di else j) - 1, end))
+
+    for op, start, end in runs:
+        n = end - start
+        kind = 'skipped'
+        if op == 1:
+            # An insertion must actually echo adjacent speech. Allow multiple
+            # copies of a shorter unit (e.g. go go go).
+            if not any(n % size == 0 and (
+                    (start >= size and b[start-size:end-size] == b[start:end]) or
+                    b[start+size:end+size] == b[start:end])
+                    for size in range(1, n + 1)):
+                continue
+            kind = 'repeated'
+        result[kind + '_words'] += n
+        result[kind + '_phrases'] += int(n >= 2)
+    return result
 
 
 def run(cmd, text, timeout, asr=False):
@@ -113,8 +155,10 @@ def run(cmd, text, timeout, asr=False):
         raise ValueError('missing VOX_METRICS')
 
 
-LIMITS = ('max_first_audio_ms', 'max_rtf', 'max_peak_rss_mib', 'min_rms',
-          'max_clipping', 'max_silence', 'max_wer', 'min_duration_s', 'max_duration_s')
+ASR_LIMITS = ('max_wer', 'max_skipped_words', 'max_repeated_words',
+              'max_skipped_phrases', 'max_repeated_phrases')
+LIMITS = ASR_LIMITS + ('max_first_audio_ms', 'max_rtf', 'max_peak_rss_mib', 'min_rms',
+          'max_clipping', 'max_silence', 'min_duration_s', 'max_duration_s')
 
 
 def benchmark(args, directory, report):
@@ -186,8 +230,9 @@ def main():
     for key in LIMITS:
         p.add_argument('--' + key.replace('_', '-'), type=float)
     args = p.parse_args()
-    if args.max_wer is not None and not args.asr:
-        p.error('--max-wer requires --asr')
+    for key in ASR_LIMITS:
+        if getattr(args, key) is not None and not args.asr:
+            p.error('--' + key.replace('_', '-') + ' requires --asr')
     if args.timeout <= 0 or (args.limit is not None and args.limit <= 0):
         p.error('timeout and limit must be positive')
     for key in LIMITS + ('timeout',):
