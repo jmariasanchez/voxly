@@ -1,20 +1,42 @@
 # Vox
 
+**Local text to speech for macOS and Linux.**
+
 Select text in another app and press **Ctrl + Option + V** on macOS or **Ctrl + Alt + V** on Linux. Vox reads the selection aloud without replacing your clipboard or switching your draft. The floating player lets you pause, resume and stop without returning to the reader.
 
-Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired by [Hex](https://anoma.ly/hex/), with the flow reversed: text goes in, speech comes out. It uses Gradium's [Phonon](https://github.com/gradium-ai/xn-ptts) on your CPU. Both supported models are under 60 million parameters. No microphone, account or API key is needed for the default voice.
+<p align="center">
+  <img src="docs/reader.png" width="49%" alt="Vox in dark mode with the empty reader and paste button">
+  <img src="docs/playing.png" width="49%" alt="Light mode with the sample playing and a live audio meter">
+</p>
 
-![Vox on Linux reading the sample, with its floating player below the reader](docs/reader.png)
+Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired by [Hex](https://anoma.ly/hex/), with the flow reversed: text goes in, speech comes out. It runs Gradium's [Phonon](https://github.com/gradium-ai/xn-ptts) on your CPU. Both supported models are under 60 million parameters. The default voice needs no microphone, account or API key.
+
+[Build for macOS](#macos) · [NixOS](#nixos) · [Other Linux](#other-linux-distributions) · [Keyboard shortcuts](#controls) · [Command line](#command-line)
 
 ## First run
 
-1. [Build for your desktop](#build). Launch Vox and choose **Try sample → Read aloud**. The first request downloads about 65 MB from Hugging Face. After that, the default voice works offline as long as the cache is intact.
-2. Set the speed between **0.5× and 2.5×** before starting playback. Speed changes preserve pitch. To save audio instead, choose **WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
+1. [Build for your desktop](#build). Launch Vox and choose **Try sample → Read aloud**. The first request downloads about 65 MB from Hugging Face. You can follow progress in the reader or floating player. After that, the default voice works offline as long as the cache is intact.
+2. Set the speed between **0.5× and 2.5×** before starting playback. Speed changes preserve pitch. Click the speed value to reset it to **1.0×**. To save audio instead, choose **Export WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
 3. Select text in another app and use the global shortcut. If the source app doesn't expose a selection, copy it and choose **Read clipboard** in the tray or menu bar. Vox never sends a synthetic Copy command.
 
-The reader accepts typed or pasted text and UTF-8 `.txt` and `.md` files up to 128 KiB. Markdown is read as plain text. **Read aloud** and **WAV** use the whole draft. The selection shortcut reads only the highlighted portion when the reader has focus. Starting another selection replaces the current playback or export.
+Start typing or paste directly into the empty reader. You can also drop one UTF-8 `.txt` or `.md` file onto the page or use **Open text**. The input limit is 128 KiB. Markdown is read as plain text. File imports are undoable, and **Undo clear** restores a cleared draft.
 
-Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit** ends the process and discards the draft. Vox does not save a reading history.
+The toolbar shows a word count and an estimated listening time at your chosen speed. **Read aloud** and **Export WAV** use the whole draft. The selection shortcut reads only the highlighted portion when the reader has focus. Starting another selection replaces the current playback or export.
+
+<p align="center"><img src="docs/player.png" width="292" alt="Floating player with live waveform, elapsed time, pause and stop"></p>
+
+Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit Vox** ends the process and discards the draft. Vox does not save a reading history.
+
+## Voices and appearance
+
+<p align="center">
+  <img src="docs/voices.png" width="49%" alt="Voice preview and nine optional voices with their access status">
+  <img src="docs/settings.png" width="49%" alt="Appearance, text size, floating player and keyboard shortcuts">
+</p>
+
+- **Voices:** Press the play icon to audition a voice without changing your selected voice or draft. A preview replaces playback but cannot interrupt a WAV export. Locked voices require [local model files](#voices-and-local-storage).
+- **Settings:** Use the sliders icon to choose System, Light or Dark and adjust the reader from 15 to 31 pt. Click the size value to restore 19 pt.
+- **Floating player:** Toggle the window icon beside Settings. The waveform follows measured speech levels during playback. It stays still when the system requests reduced motion.
 
 ## Controls
 
@@ -25,10 +47,11 @@ Closing the window keeps the player and shortcuts running. Click the floating ti
 | Read, pause or resume in the reader | Cmd + Enter | Ctrl + Enter |
 | Open text | Cmd + O | Ctrl + O |
 | Export WAV | Cmd + S | Ctrl + S |
+| Settings | Cmd + , | Ctrl + , |
 | Stop from the reader | Esc | Esc |
 | Close window / quit | Cmd + W / Cmd + Q | Ctrl + W / Ctrl + Q |
 
-Use **HUD on/off** to show or hide the floating player. When a request is preparing or exporting, the primary reader control cancels it instead of pausing.
+When a request is preparing or exporting, the primary reader control cancels it instead of pausing.
 
 ### Desktop permissions and fallbacks
 
@@ -120,7 +143,7 @@ Vox checks pinned sizes and SHA-256 digests before publishing the default files 
 | Model cache | `~/Library/Caches/vox/` | `~/.cache/vox/` |
 | Preferences | `~/Library/Application Support/vox/preferences.json` | `~/.config/vox/preferences.json` |
 
-Linux respects `XDG_CACHE_HOME` and `XDG_CONFIG_HOME`. Preferences store model, voice, speed, HUD visibility and the optional checkpoint folder. Desktop control uses a local Unix socket with single-byte commands. No text or audio is sent to the model host.
+Linux respects `XDG_CACHE_HOME` and `XDG_CONFIG_HOME`. Preferences store model, voice, speed, appearance, text size, floating player visibility and the optional checkpoint folder. Desktop control uses a local Unix socket with single-byte commands. No text or audio is sent to the model host.
 
 ## Verification
 
@@ -134,11 +157,25 @@ tests/speech.sh target/release/vox
 
 The Rust suite needs no display, audio hardware or model download. The last check uses Python 3's standard library and the actual 31M model. It exercises stdin, WAV structure, signal level, duration at two speeds, invalid input and overwrite protection. It prints the temporary output directory for inspection. On NixOS you can also run `tests/speech.sh ./result/bin/vox` with Python 3 available.
 
+For a Linux desktop smoke test, warm the model cache with the speech test first. `tests/desktop-x11.sh` uses Xvfb, xdotool, xclip, scrot, PulseAudio and the ALSA Pulse plugin. It checks that keyboard playback and selection bring up the player, stopping hides it, and the clipboard survives. Inspect `reader.png`, `paused.png` and `settings.png` in the printed directory for the draft, paused controls and compact layout. On the tested NixOS host:
+
+```sh
+mkdir -p target/desktop
+nix-shell -p xvfb-run xdotool scrot pulseaudio alsa-plugins xclip --run '
+  export TMPDIR="$PWD/target/desktop"
+  for p in $buildInputs; do
+    case $p in *alsa-plugins*) export ALSA_PLUGIN_DIR="$p/lib/alsa-lib" ;; esac
+  done
+  tests/desktop-x11.sh ./result/bin/vox
+'
+```
+
 ### 0.1.0 validation
 
 | Environment | Checks performed |
 | --- | --- |
-| Both native builds | Locked release build, 15 Rust tests per platform, strict Clippy, real 31M model download and cached synthesis, WAV and negative CLI checks. The test sentence at 2× was half the normal duration on both platforms. |
+| Both native builds | Locked release build, 29 Rust tests per platform, strict Clippy, real 31M model download and cached synthesis, WAV and negative CLI checks. The test sentence at 2× was half the normal duration on both platforms. |
+| Reader and player | Rune tests for paste, file drop, undo, preview isolation, export protection and playback levels. Native light and dark layouts on both platforms, including 600 × 530 and 780 × 650 on X11 and a large Retina window on macOS. |
 | macOS, Apple Silicon | Rustfmt and ShellCheck, plist and code signature checks, library linkage, ZIP extraction and signature verification, Launch Services startup, native UTF-8 import and 9.28-second WAV export, shortcut capture from a separate AppKit text view and the focused draft, HUD controls, background close and reopen. |
 | NixOS, x86-64 | Cargo shell and sandboxed `nix-build` with tests, repeated build with identical output path, isolated user-prefix installation and desktop entry validation. The packaged reader ran without the development shell's library path. |
 | X11, Xvfb | Read PRIMARY via global shortcut while preserving a different clipboard, pause via shortcut, resume and stop via IPC, HUD visibility, Voices page, D-Bus menu inspection and background reopen through the tray service. |
