@@ -1,0 +1,89 @@
+import json
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import wave
+
+import benchmark
+
+
+class BenchmarkTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(dir=os.getenv('JCODE_SCRATCH_DIR'))
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_pcm(self):
+        path = self.root / 'tone.wav'
+        with wave.open(str(path), 'wb') as wav:
+            wav.setparams((1, 2, 8000, 0, 'NONE', ''))
+            wav.writeframes(struct.pack('<hhhh', 0, 16384, 32767, -32767) * 20000)
+        metrics = benchmark.audio_metrics(path)
+        self.assertEqual(metrics['duration_s'], 10)
+        self.assertEqual(metrics['silence'], .25)
+        self.assertEqual(metrics['clipping'], .5)
+        self.assertAlmostEqual(metrics['rms'], .75, places=4)
+
+    def test_words(self):
+        self.assertEqual(benchmark.word_errors('Don’t, STRAẞE!', "don't strasse")['wer'], 0)
+        result = benchmark.word_errors('a b c d e', 'a c d e f')
+        self.assertEqual(result['insertions'], 1)
+        self.assertEqual(result['deletions'], 1)
+        self.assertEqual(result['wer'], .4)
+        self.assertEqual(benchmark.word_errors('a b', '')['deletions'], 2)
+        self.assertEqual(benchmark.word_errors('word ' * 12000, 'word ' * 11999)['deletions'], 1)
+
+    def executable(self, name, source):
+        path = self.root / name
+        path.write_text('#!/usr/bin/env python3\n' + source)
+        path.chmod(0o700)
+        return path
+
+    def test_runner(self):
+        vox = self.executable('vox', '''import sys, wave
+assert sys.stdin.read() == '42'
+assert sys.argv[1:4] == ['say', '--metrics', '-o']
+assert sys.argv[5:] == ['--model', 'm', '--voice', 'v']
+with wave.open(sys.argv[4], 'wb') as wav:
+    wav.setparams((1, 2, 8000, 0, 'NONE', ''))
+    wav.writeframes(bytes(16000))
+print('VOX_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}', file=sys.stderr)
+''')
+        asr = self.executable('asr', '''import sys, wave
+with wave.open(sys.argv[1]) as wav:
+    assert wav.getnframes() == 8000
+print('Forty three!')
+''')
+        cases = self.root / 'cases'
+        cases.write_text('{"id":"a","category":"number","text":"42","reference":"forty two"}\n' * 2)
+        cmd = [sys.executable, benchmark.__file__, vox, '--cases', cases, '--limit', '1',
+               '--model', 'm', '--voice', 'v', '--max-rtf', '.5']
+        ok = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        row = json.loads(ok.stdout)
+        self.assertNotIn('wer', row)
+        self.assertGreater(row['peak_rss_mib'], 0)
+        self.assertEqual(row['rtf'], .5)
+        self.assertEqual(row['first_audio_ms'], 12.5)
+        out = self.root / 'out'
+        bad = subprocess.run(cmd + ['--asr', asr, '--max-wer', '.2', '--output', out],
+                             capture_output=True, text=True)
+        self.assertEqual(bad.returncode, 1, bad.stderr)
+        self.assertEqual(json.loads(bad.stdout)['failures'], ['max_wer'])
+        self.assertEqual(json.loads(bad.stderr)['corpus_wer'], .5)
+        self.assertEqual((out / 'results.jsonl').read_text(), bad.stdout)
+        self.assertEqual(json.loads((out / 'summary.json').read_text())['failed'], 1)
+
+    def test_missing_metrics_and_timeout(self):
+        with self.assertRaisesRegex(ValueError, 'missing VOX_METRICS'):
+            benchmark.run([sys.executable, '-c', 'pass'], '', 5)
+        with self.assertRaisesRegex(ValueError, 'timed out'):
+            benchmark.run([sys.executable, '-c', 'import time; time.sleep(5)'], '', .05)
+
+
+if __name__ == '__main__':
+    unittest.main()

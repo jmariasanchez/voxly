@@ -9,7 +9,7 @@ Select text in another app and press **Ctrl + Option + V** on macOS or **Ctrl + 
   <img src="docs/playing.png" width="49%" alt="Light mode with the sample playing and a live audio meter">
 </p>
 
-Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired by [Hex](https://anoma.ly/hex/), with the flow reversed: text goes in, speech comes out. It runs Gradium's [Phonon](https://github.com/gradium-ai/xn-ptts) on your CPU. Both supported models are under 60 million parameters. The default voice needs no microphone, account or API key.
+Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired by [Hex](https://anoma.ly/hex/), with the flow reversed: text goes in, speech comes out. It runs Gradium's [Phonon](https://github.com/gradium-ai/xn-ptts) on your CPU. All supported models are under 60 million parameters. The default voice needs no microphone, account or API key.
 
 [Build for macOS](#macos) · [NixOS](#nixos) · [Other Linux](#other-linux-distributions) · [Keyboard shortcuts](#controls) · [Command line](#command-line)
 
@@ -147,7 +147,23 @@ Vox checks pinned sizes and SHA-256 digests before publishing the default files 
 
 Linux respects `XDG_CACHE_HOME` and `XDG_CONFIG_HOME`. Preferences store model, voice, speed, appearance, text size, floating player visibility and the optional checkpoint folder. Desktop control uses a local Unix socket with single-byte commands. No text or audio is sent to the model host.
 
+### Pronunciation and long documents
+
+Vox cleans up common Markdown headings, bullet points, link destinations and formatting without changing your draft. Inline code and fenced code content are retained. Phonon's language rules handle numbers, dates and addresses. To customize names or acronyms, place a JSON object like `{"JSX":"jay ess ex","SQL":"sequel"}` in `pronunciations.json` beside `preferences.json`. Changes apply on the next request. For one command, pass an inline object or a file path:
+
+```sh
+VOX_DICTIONARY='{"SQL":"sequel"}' vox say 'The SQL query finished.'
+```
+
+Matches are case-sensitive whole words, applied once before normalization. Use one word per key (up to 64 UTF-8 bytes) and up to 128 bytes per spoken form. The file limit is 64 KiB. If replacements would add over 3 KiB to a passage, Vox keeps that passage without substitutions.
+
+Vox works in 1 KiB windows, then fits normalized text to **50 Phonon tokens** per phrase using the actual tokenizer. It prefers sentences, then clauses and whole words. Blank lines add a short pause. Playback adjusts its buffer target between 0.45 and 1.5 seconds. If a phrase fails before any audio is sent, Vox retries once with a different seed. It never automatically repeats an audible prefix. Sustained silence, clipping, invalid samples or a stalled generator stop the read with an error instead of publishing a partial WAV.
+
+**Language selection:** By default the chosen English voice stays active. A language hint appears when a passage looks non-English. Short or ambiguous passages keep the English voice. To opt into automatic routing for Spanish, French, German and Portuguese, launch Vox with `VOX_MULTILINGUAL_DIR` pointing at a trusted local [Phonon 40M multilingual checkpoint](https://huggingface.co/gradium/phonon-40m-multilingual/tree/6cd789ef4d045ecaaf164e8c49483f90f7346c48). This gated model is for noncommercial use only. Obtain `model.q8.gguf`, `default-voice.safetensors`, `config.json` and `tokenizer.json` from that revision. Vox verifies the weights and voice locally and never downloads this model. Routing is per passage, not per word, and can misclassify mixed languages. Gated voice synthesis has not been tested.
+
 ## Verification
+
+See the [speech quality suite](tests/quality/README.md) for hard sentences, long-form benchmarks, optional local transcription, and simulated audio-device failure.
 
 ```sh
 cargo fmt --check
@@ -175,7 +191,7 @@ nix-shell -p xvfb-run xdotool scrot pulseaudio alsa-plugins xclip --run '
 '
 ```
 
-### 0.1.0 validation
+### Initial 0.1.0 validation
 
 | Environment | Checks performed |
 | --- | --- |
