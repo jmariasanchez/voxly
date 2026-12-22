@@ -1,0 +1,41 @@
+name: Draft release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  draft:
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist
+      # Only add an externally Developer ID signed and notarized macOS ZIP
+      # manually. Regenerate SHA256SUMS over both archives before publishing.
+      - name: Create draft with release notes
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="voxly-${GITHUB_REF_NAME#v}-linux-x86_64.tar.gz"
+          sha256sum "$archive" > SHA256SUMS
+          flags=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "$archive" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${flags[@]}" \
+            --title "Voxly $GITHUB_REF_NAME" --notes-file ../CHANGELOG.md

@@ -1,0 +1,62 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake pkg-config shellcheck libasound2-dev libxkbcommon-dev \
+            libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libxcb1-dev libvulkan-dev libgl-dev
+      - name: Check scripts
+        if: runner.os == 'Linux'
+        run: shellcheck scripts/*.sh tests/*.sh tests/*/*.sh
+      - run: python3 -m unittest discover -s tests/quality
+      - run: rustup show active-toolchain
+      - run: cargo fmt --check
+      - run: cargo test --release --locked
+      - run: cargo clippy --release --locked --all-targets -- -D warnings
+      - run: cargo build --release --locked
+      - name: Verify ad hoc app (CI only)
+        if: runner.os == 'macOS'
+        run: |
+          scripts/package-macos.sh target/release/voxly target/release/Voxly.app
+          codesign --verify --deep --strict target/release/Voxly.app
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            [[ $GITHUB_REF_NAME == "v$version" ]] || { echo 'Tag must match Cargo.toml'; exit 1; }
+          fi
+          mkdir -p dist
+          scripts/package-linux.sh target/release/voxly "dist/voxly-$version-linux-x86_64.tar.gz"
+          tar xzf "dist/voxly-$version-linux-x86_64.tar.gz" -C "$RUNNER_TEMP"
+          export HOME="$RUNNER_TEMP/isolated"
+          "$RUNNER_TEMP/voxly-$version/scripts/install-linux.sh" --install
+          "$RUNNER_TEMP/voxly-$version/scripts/install-linux.sh" --check
+          [[ $("$HOME/.local/bin/voxly" --version) == "voxly $version" ]]
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')
+        with:
+          name: linux-x86_64
+          retention-days: 7
+          path: dist/voxly-*-linux-x86_64.tar.gz
+          if-no-files-found: error

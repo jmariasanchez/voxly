@@ -1,62 +1,67 @@
-# Vox
+# Voxly
 
-**Local text to speech for macOS and Linux.**
+**Listen to selected text, articles and books on macOS or Linux.** Highlight text in another app and press **Ctrl + Option + V** on macOS or **Ctrl + Alt + V** on Linux. Voxly reads it without switching windows or replacing your clipboard.
 
-Select text in another app and press **Ctrl + Option + V** on macOS or **Ctrl + Alt + V** on Linux. Vox reads the selection aloud without replacing your clipboard or switching your draft. The floating player lets you pause, resume and stop without returning to the reader.
+Speech runs on your CPU. After the first voice download, you can listen offline. No account, microphone, API key or telemetry.
+
+[Watch the demo](docs/demo.gif) · [Install](#install) · [Shortcuts](#controls) · [Command line](#command-line) · [Privacy](PRIVACY.md) · [Release notes](CHANGELOG.md)
 
 <p align="center">
-  <img src="docs/reader.png" width="49%" alt="Vox in dark mode with the empty reader and paste button">
+  <img src="docs/reader.png" width="49%" alt="Voxly in dark mode with the empty reader and paste button">
   <img src="docs/playing.png" width="49%" alt="Light mode with the sample playing and a live audio meter">
 </p>
 
-Vox is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired by [Hex](https://anoma.ly/hex/), with the flow reversed: text goes in, speech comes out. It runs Gradium's [Phonon](https://github.com/gradium-ai/xn-ptts) on your CPU. All supported models are under 60 million parameters. The default voice needs no microphone, account or API key.
+## Install
 
-[Build for macOS](#macos) · [NixOS](#nixos) · [Other Linux](#other-linux-distributions) · [Keyboard shortcuts](#controls) · [Command line](#command-line)
+**v0.1.0-beta.1 is not published yet.** For now, [build from source](#build). When the beta is published, look for these files in [GitHub Releases](https://github.com/jmariasanchez/voxly/releases):
 
-## First run
+- **macOS (Apple silicon):** `Voxly-0.1.0-beta.1-macos-arm64.zip`. Unzip it, move **Voxly.app** to Applications and open it. If macOS blocks launch, check the release's signing notes. Do not disable Gatekeeper. Local ad hoc builds are not notarized.
+- **Standard Linux (x86-64):** `voxly-0.1.0-beta.1-linux-x86_64.tar.gz`. Extract the archive, open a terminal in `voxly-0.1.0-beta.1/` and run `./bin/voxly`. For an app menu entry, run `./scripts/install-linux.sh --install`. Check the [runtime requirements](#other-linux-distributions) if a library is missing or playback is silent.
+- **NixOS:** Use [nix-build](#nixos) instead of the Linux archive.
 
-1. [Build for your desktop](#build). Launch Vox and choose **Try sample → Read aloud**. The first request downloads about 65 MB from Hugging Face. You can follow progress in the reader or floating player. After that, the default voice works offline as long as the cache is intact.
-2. Set the speed between **0.5× and 2.5×** before or during a reading. Speed changes preserve pitch and take effect on newly generated phrases. Click the speed value to reset it to **1.0×**. To save audio instead, choose **Export WAV** and a **new** filename. Exports are mono, 16-bit PCM at 24 kHz. Vox does not overwrite existing files.
-3. Select text in another app and use the global shortcut. If the source app doesn't expose a selection, copy it and choose **Read clipboard** in the tray or menu bar. Vox never sends a synthetic Copy command.
+To verify a download, save `SHA256SUMS` alongside it. Run `shasum -a 256 <filename>` on macOS or `sha256sum <filename>` on Linux and compare the full digest with the matching entry. See the [release checklist](docs/RELEASING.md) for signing and packaging details.
 
-Start typing, paste text, or use **Open file**. You can also drop a single file onto the page. File imports are undoable, and **Undo clear** restores a cleared draft.
+Check for updates manually in **Settings**, or turn on background checks there. Both query public GitHub releases. Checks are unavailable while the repository is private. Background checks are off by default. You choose whether to download and install an update. The checker never runs remote code.
 
-### Documents and web articles
+## First listen
 
-- **PDF and EPUB:** Vox extracts selectable text from PDFs and follows EPUB reading order. It does not perform OCR or support encrypted books. Multi-column PDFs can read out of order. The file limit is 64 MiB, with a 2 MiB limit on extracted text.
-- **Web:** Copy article content in your browser, then choose **Paste article** in the empty reader. Vox uses clipboard HTML if available, otherwise plain text. You can also open a saved `.html` or `.htm` page. It prefers article content over menus and sidebars, without fetching links or running scripts. HTML is limited to 8 MiB. TXT, Markdown and HTML input must be UTF-8.
-- **Cleanup:** Toggle **Cleanup on** in the reader before starting a reading. This skips common English web clutter, URLs, numeric citations and repeated page headers for drafts, selections, clipboard, queued snapshots and exports. It leaves the editor unchanged. **Paste article** applies cleanup directly to the import. Review the result when numbers, URLs or repeated lines matter. The rules are heuristic and off by default for ordinary readings.
+1. Open Voxly and choose **Try sample → Read aloud**. The default English voice downloads about 65 MB from Hugging Face. If it stalls, check your connection and try again.
+2. Type, paste, drop a file or choose **Open file**. **Read aloud** reads the whole draft. Adjust speed from **0.5× to 2.5×** without changing pitch. Changes apply to new phrases. Click the speed to reset it.
+3. Try the selection shortcut in another app. On macOS, [allow Accessibility](#desktop-permissions-and-fallbacks) for this feature. If selection fails, copy the text and choose **Read clipboard** in the menu bar or tray.
 
-**Long reads:** Selections, clipboard text, drafts and stdin support up to **2 MiB of UTF-8 text** per request. Desktop playback indexes the text first, then synthesizes one passage at a time. Pause, Resume and Stop control the entire reading. For very long exports, split the document before the WAV reaches 4 GiB (about 24 hours of audio).
+**Export WAV** saves the draft to a new file (24 kHz, mono, 16-bit PCM). Existing files are never overwritten. Split very long exports before 4 GiB, about 24 hours. Starting another selection replaces playback or export.
 
-The toolbar shows a word count and an estimated listening time at your chosen speed. **Read aloud** and **Export WAV** use the whole draft. The selection shortcut reads only the highlighted portion when the reader has focus. Starting another selection replaces the current playback or export.
+Closing the window keeps shortcuts and the floating player active. Click the floating timer, choose **Open Voxly** or run `voxly` again. **Quit Voxly** discards unsaved drafts and the queue.
 
-<p align="center"><img src="docs/player.png" width="292" alt="Floating player with live waveform, elapsed time, pause and stop"></p>
+### Documents and articles
 
-Closing the window keeps the player and shortcuts running. Click the floating timer, choose **Open Vox** in the tray, or run `vox` again to reopen the same draft. **Quit Vox** discards the unsaved draft and queue. Vox does not automatically save a history.
+- Open UTF-8 text, Markdown or HTML. **Paste article** uses copied HTML or plain text and removes common web clutter. Voxly never runs page scripts or fetches links. HTML input is limited to 8 MiB.
+- Open a PDF with selectable text or an unencrypted EPUB (up to 64 MiB). Voxly follows EPUB reading order. It cannot scan images for text, and PDF columns may read out of order.
+- Each request accepts up to 2 MiB of UTF-8 text, including extracted text, selections and stdin. File imports are undoable. **Undo clear** restores a cleared draft.
+- Optional **Cleanup** skips common English web clutter, URLs, numeric citations and repeated headers in readings and exports without changing the draft. Leave it off when those details matter.
 
 ### Read along
 
-**Read aloud** opens a scrolling view of your draft. Vox highlights the current word against the playback clock. Phonon doesn't supply word timestamps, so Vox estimates boundaries from the duration and quiet spots of each synthesized phrase. Timing resets at every phrase. The progress bar uses elapsed playback and estimated remaining time, not the number of sentences. Skipped text and ungenerated speech are estimated at 185 words per minute adjusted for speed.
+Follow the highlighted word or click a sentence to jump there. If paused, press **Resume** afterward. Scroll freely and choose **Follow voice** to catch up. Highlighting and time remaining are estimates. Word timing uses each phrase's duration and pauses, not exact timestamps.
 
-Click a sentence to start there. If paused, click a sentence and then **Resume**. Scroll away to browse without interrupting the voice, then click **Follow voice** to return.
-
-Selections and clipboard readings stay hidden until you choose **Read along**. Switch between the transcript and your editable draft with **Cmd + L** on macOS or **Ctrl + L** on Linux. Edits do not change a reading in progress. The transcript reflects text cleanup and pronunciation rules. Long sentences can span several phrases or be split at passage boundaries.
+Selections and clipboard readings stay hidden until you choose **Read along**. Switch back to the draft to edit without changing playback. The transcript includes cleanup and pronunciation changes.
 
 ### Library, bookmarks and sleep
 
 - **Queue** → **+ Draft** adds a snapshot of the current draft. Open or paste another document and repeat. **Play queue** starts the first entry and advances after natural completion. The queue lasts only for this session.
 - **Save draft** explicitly saves a full text snapshot. The bookmark icon in **Read along** or **Bookmark** in the Library saves the current reading and sentence. A saved book remembers its position across restarts. Use **Resume**, **Restart**, or a bookmarked sentence. Completing a book resets its resume position but keeps bookmarks. Saved readings use your current voice and speed. Selections and clipboard playback cannot be bookmarked directly.
-- Saved text and sentence positions are **local plaintext**, not encrypted. The private `shelf.json` file is under `~/Library/Application Support/vox/` on macOS or `$XDG_DATA_HOME/vox/` (normally `~/.local/share/vox/`) on Linux. **Forget** removes the saved copy, not a separate draft or queue item. Each list holds up to 32 entries and 8 MiB total, with 16 bookmarks per saved book.
+- Saved books are [local, unencrypted text](PRIVACY.md#local-files). **Forget** removes the saved copy, not a draft or queue item. Each list holds up to 32 entries and 8 MiB total, with 16 bookmarks per saved book.
 - **Sleep timer** stops playback after 15, 30 or 60 minutes, even with the reader closed. It does not stop a WAV export. Choose **Off** to cancel it.
+
+<p align="center"><img src="docs/library.png" width="65%" alt="Voxly Library with saved readings and bookmarks"></p>
 
 ### Continuing a long read
 
-- **Switch headphones:** Press **Stop**, change the system's default output, then click **Resume** in the footer. If the audio device reports a disconnect, Vox waits for the same explicit action. You can also use the global pause/resume shortcut or `vox toggle`. There is no need to reselect the text. **Read aloud** starts the draft instead.
+- **Switch headphones:** Press **Stop**, change the system's default output, then click **Resume** in the footer. If the audio device reports a disconnect, Voxly waits for the same explicit action. You can also use the global pause/resume shortcut or `voxly toggle`. There is no need to reselect the text. **Read aloud** starts the draft instead.
 - **Find your place:** Rewind 15 seconds in the reader or floating player. Previous and next jump between blank-line-separated paragraphs. Jumping resets the elapsed clock and rewind range. Seeking while paused keeps playback paused.
-- **Forget a selection:** Click **×** beside **Resume**. Vox keeps just one reading in memory, including the text, original voice and pronunciation rules, and up to 60 seconds of completed source audio. Finishing, starting another request (including preview or export), or quitting also discards it. Previews and exports are not resumable.
+- **Forget a selection:** Click **×** beside **Resume**. Voxly keeps just one reading in memory, including the text, original voice and pronunciation rules, and up to 60 seconds of completed source audio. Finishing, starting another request (including preview or export), or quitting also discards it. Previews and exports are not resumable.
 
-Vox resumes from the last reported playback position, not the end of the generated buffer. Device latency and regenerating an incomplete or evicted phrase can cause a small timing difference. If the operating system silently reroutes audio instead of reporting a disconnect, stop playback before changing outputs.
+Voxly resumes from the last reported playback position, not the end of the generated buffer. Device latency and regenerating an incomplete or evicted phrase can cause a small timing difference. If the operating system silently reroutes audio instead of reporting a disconnect, stop playback before changing outputs.
 
 ## Voices and appearance
 
@@ -91,14 +96,14 @@ When a request is preparing or exporting, the primary reader control cancels it 
 
 ### Desktop permissions and fallbacks
 
-- **macOS:** For selection in other apps, enable Vox in **System Settings → Privacy & Security → Accessibility**. If running the binary from a terminal, macOS may attribute the request to that terminal. Rebuilding the ad hoc signed app may require granting access again. Vox refuses fields identified as secure by Accessibility and discards selections if focus moves during capture. Some apps do not expose selected text. The reader and clipboard action do not require selection access.
+- **macOS:** For selection in other apps, enable Voxly in **System Settings → Privacy & Security → Accessibility**. If running the binary from a terminal, macOS may attribute the request to that terminal. Rebuilding the ad hoc signed app may require granting access again. Voxly refuses fields identified as secure by Accessibility and discards selections if focus moves during capture. Some apps do not expose selected text. The reader and clipboard action do not require selection access.
 - **X11:** Selection uses PRIMARY, not CLIPBOARD. The last PRIMARY owner may still provide text after you move focus. Global shortcuts must not already be bound to another application.
-- **Wayland:** Allow the desktop shortcut portal request if available. Some compositors lack a global shortcut portal, primary selection, or floating overlay support. If the shortcut is unavailable, bind `vox selection` and `vox toggle` in the compositor. Use `vox clipboard` after copying when PRIMARY isn't available. These commands require a running Vox desktop process in the same session.
-- **Linux tray and dialogs:** The tray needs a StatusNotifier host. File choosers need a working desktop portal and backend. If there is no tray, run `vox` to reopen the reader or `vox quit` to exit.
+- **Wayland:** Allow the desktop shortcut portal request if available. Some compositors lack a global shortcut portal, primary selection, or floating overlay support. If the shortcut is unavailable, bind `voxly selection` and `voxly toggle` in the compositor. Use `voxly clipboard` after copying when PRIMARY isn't available. These commands require a running Voxly desktop process in the same session.
+- **Linux tray and dialogs:** The tray needs a StatusNotifier host. File choosers need a working desktop portal and backend. If there is no tray, run `voxly` to reopen the reader or `voxly quit` to exit.
 
 ## Build
 
-Use the repository root. Cargo builds use the Rust toolchain in `rust-toolchain.toml` and the dependency revisions in `Cargo.lock`. Use release mode for speech performance. Building needs network access for dependencies, not model weights.
+Run these commands from the repository root. Cargo builds use the Rust toolchain in `rust-toolchain.toml` and the dependency revisions in `Cargo.lock`. Use release mode for speech performance. Building needs network access for dependencies, not model weights.
 
 ### macOS
 
@@ -109,18 +114,18 @@ export PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 cargo build --release --locked
 scripts/package-macos.sh
-open target/release/Vox.app
+open target/release/Voxly.app
 ```
 
-The script creates and verifies an **ad hoc signed** local app bundle. It is not Developer ID signed or notarized. The CLI is `target/release/vox` or `Vox.app/Contents/MacOS/vox` inside the bundle.
+The script creates an **ad hoc signed** local app bundle. It is not Developer ID signed or notarized. The CLI is `target/release/voxly` or `Voxly.app/Contents/MacOS/voxly` inside the bundle.
 
 ### NixOS
 
-With a recent `<nixpkgs>` providing the required Rust toolchain (tested on x86-64 with Rust 1.99.1):
+With a recent `<nixpkgs>` providing the required Rust toolchain:
 
 ```sh
 nix-build
-./result/bin/vox
+./result/bin/voxly
 ```
 
 The package wraps the binary with its graphical libraries and selection utilities. Run the wrapper, not the hidden unwrapped executable. The desktop entry and icons are under `result/share`. To work on the source, use `nix-shell` and run the Cargo commands in that shell. A standalone Cargo binary on NixOS may not find the graphics libraries outside the shell.
@@ -132,32 +137,32 @@ Install a C/C++ toolchain, CMake, Git, pkg-config, rustup and ALSA development h
 ```sh
 cargo build --release --locked
 scripts/install-linux.sh --install
-~/.local/bin/vox
+~/.local/bin/voxly
 ```
 
-The installer writes the executable, desktop entry and icons under `~/.local` by default. For a different prefix use `scripts/install-linux.sh --install target/release/vox /absolute/user/prefix`. No root installation is required.
+The installer writes the executable, desktop entry and icons under `~/.local` by default. For a different prefix use `scripts/install-linux.sh --install target/release/voxly /absolute/user/prefix`. No root installation is required.
 
 ## Command line
 
-Use the built executable in place of `vox` if it is not on `PATH`. `say` runs independently of the GUI and its preferences. WAV export needs neither a display nor an audio device.
+Use the built executable in place of `voxly` if it is not on `PATH`. `say` runs independently of the GUI and its preferences. WAV export needs neither a display nor an audio device.
 
 ```sh
-vox models
-vox say 'A short listening test.'
-vox say --speed 125 --output chapter.wav < chapter.txt
-vox extract --clean chapter.pdf
-vox say --file book.epub --clean --output book.wav
-printf '%s\n' 'This stays on the computer.' | vox say -o example.wav
+voxly models
+voxly say 'A short listening test.'
+voxly say --speed 125 --output chapter.wav < chapter.txt
+voxly extract --clean chapter.pdf
+voxly say --file book.epub --clean --output book.wav
+printf '%s\n' 'This stays on the computer.' | voxly say -o example.wav
 ```
 
-`extract` writes text to stdout without loading a speech model. The player and WAV exporter use the same sentence, phrase and speed boundaries, but separate synthesis runs need not produce identical samples. Speed is a percentage from 50 to 250. Use stdin instead of command-line arguments for sensitive text to avoid shell history and process listings. These commands send actions to the running desktop app, not to standalone `vox say` processes:
+`extract` writes text to stdout without loading a speech model. The player and WAV exporter use the same sentence, phrase and speed boundaries, but separate synthesis runs need not produce identical samples. Speed is a percentage from 50 to 250. Use stdin instead of command-line arguments for sensitive text to avoid shell history and process listings. These commands send actions to the running desktop app, not to standalone `voxly say` processes:
 
 ```sh
-vox selection
-vox clipboard
-vox toggle
-vox stop
-vox quit
+voxly selection
+voxly clipboard
+voxly toggle
+voxly stop
+voxly quit
 ```
 
 ## Voices and local storage
@@ -170,34 +175,38 @@ vox quit
 Review Gradium's model and voice terms before use. No weights are bundled. For the optional model, obtain access from Gradium and download `config.json`, `tokenizer.json` and `model.q8.gguf` from the linked revision into one folder. Choose **Voices → Choose folder**, then pick a voice. For the CLI:
 
 ```sh
-VOX_MODEL_DIR=/path/to/checkpoint vox say \
+VOXLY_MODEL_DIR=/path/to/checkpoint voxly say \
   --model gradium/phonon-4.5m-en-9voices --voice Tilly 'A short preview.'
 ```
 
-Vox checks pinned sizes and SHA-256 digests before publishing the default files to its cache. Missing or damaged files are downloaded again on load. The optional folder is read locally and never repaired or downloaded by Vox. The 31M voice has been exercised end to end. The gated checkpoint's audio output has not been verified.
+Voxly checks pinned sizes and SHA-256 digests before publishing the default files to its cache. Missing or damaged files are downloaded again on load. The optional folder is read locally and never repaired or downloaded by Voxly.
 
-| Data | macOS | Linux defaults |
-| --- | --- | --- |
-| Model cache | `~/Library/Caches/vox/` | `~/.cache/vox/` |
-| Preferences | `~/Library/Application Support/vox/preferences.json` | `~/.config/vox/preferences.json` |
+**Language selection:** By default the chosen English voice stays active. A language hint appears when a passage looks non-English. Short or ambiguous passages keep the English voice. To opt into automatic routing for Spanish, French, German and Portuguese, launch Voxly with `VOXLY_MULTILINGUAL_DIR` pointing at a trusted local [Phonon 40M multilingual checkpoint](https://huggingface.co/gradium/phonon-40m-multilingual/tree/6cd789ef4d045ecaaf164e8c49483f90f7346c48). This gated model is for noncommercial use only. Obtain `model.q8.gguf`, `default-voice.safetensors`, `config.json` and `tokenizer.json` from that revision. Voxly verifies the weights and voice locally and never downloads this model. Routing is per passage, not per word, and can misclassify mixed languages.
 
-Linux respects `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Preferences store model, voice, speed, article cleanup, appearance, text size, floating player visibility and the optional checkpoint folder. Desktop control uses a local Unix socket with single-byte commands. No text or audio is sent to the model host.
+See [local files](PRIVACY.md#local-files) for cache, preferences, saved books and compatibility with older `vox` folders.
 
 ### Pronunciation and long documents
 
-Vox cleans up common Markdown headings, bullet points, link destinations and formatting without changing your draft. Inline code and fenced code content are retained. Phonon's language rules handle numbers, dates and addresses. To customize names or acronyms, place a JSON object like `{"JSX":"jay ess ex","SQL":"sequel"}` in `pronunciations.json` beside `preferences.json`. Changes apply on the next request. For one command, pass an inline object or a file path:
+Voxly cleans up common Markdown headings, bullet points, link destinations and formatting without changing your draft. Inline code and fenced code content are retained. Phonon's language rules handle numbers, dates and addresses. To customize names or acronyms, place a JSON object like `{"JSX":"jay ess ex","SQL":"sequel"}` in `pronunciations.json` beside `preferences.json`. Changes apply on the next request. For one command, pass an inline object or a file path:
 
 ```sh
-VOX_DICTIONARY='{"SQL":"sequel"}' vox say 'The SQL query finished.'
+VOXLY_DICTIONARY='{"SQL":"sequel"}' voxly say 'The SQL query finished.'
 ```
 
-Matches are case-sensitive whole words, applied once before normalization. Use one word per key (up to 64 UTF-8 bytes) and up to 128 bytes per spoken form. The file limit is 64 KiB. If replacements would add over 3 KiB to a passage, Vox keeps that passage without substitutions.
+Matches are case-sensitive whole words, applied once before normalization. Use one word per key (up to 64 UTF-8 bytes) and up to 128 bytes per spoken form. The file limit is 64 KiB. If replacements would add over 3 KiB to a passage, Voxly keeps that passage without substitutions.
 
-Vox works in 1 KiB windows, then fits normalized text to **50 Phonon tokens** per phrase using the actual tokenizer. It prefers sentences, then clauses and whole words. Blank lines add a short pause. The desktop reader and WAV exporter use the same sentence and phrase boundaries. For word timing, the desktop reader decodes a phrase before playing it. Playback adjusts its buffer target between 0.45 and 1.5 seconds. If a phrase fails before any audio is sent, Vox retries once with a different seed. It never automatically repeats an audible prefix. Sustained silence, clipping, invalid samples or a stalled generator stop the read with an error instead of publishing a partial WAV.
+Voxly works in 1 KiB windows, then fits normalized text to **50 Phonon tokens** per phrase using the actual tokenizer. It prefers sentences, then clauses and whole words. Blank lines add a short pause. The desktop reader and WAV exporter use the same sentence and phrase boundaries. For word timing, the desktop reader decodes a phrase before playing it. Playback adjusts its buffer target between 0.45 and 1.5 seconds. If a phrase fails before any audio is sent, Voxly retries once with a different seed. It never automatically repeats an audible prefix. Sustained silence, clipping, invalid samples or a stalled generator stop the read with an error instead of publishing a partial WAV.
 
-**Language selection:** By default the chosen English voice stays active. A language hint appears when a passage looks non-English. Short or ambiguous passages keep the English voice. To opt into automatic routing for Spanish, French, German and Portuguese, launch Vox with `VOX_MULTILINGUAL_DIR` pointing at a trusted local [Phonon 40M multilingual checkpoint](https://huggingface.co/gradium/phonon-40m-multilingual/tree/6cd789ef4d045ecaaf164e8c49483f90f7346c48). This gated model is for noncommercial use only. Obtain `model.q8.gguf`, `default-voice.safetensors`, `config.json` and `tokenizer.json` from that revision. Vox verifies the weights and voice locally and never downloads this model. Routing is per passage, not per word, and can misclassify mixed languages. Gated voice synthesis has not been tested.
+## Development and support
 
-## Verification
+Voxly is a native Rust and [Rune](https://github.com/anomalyco/rune) app inspired by [Hex](https://anoma.ly/hex/). Speech uses Gradium's [Phonon](https://github.com/gradium-ai/xn-ptts). Voxly code is MIT licensed. Model and voice terms are separate.
+
+[Report a problem](https://github.com/jmariasanchez/voxly/issues) with your OS, Voxly version, steps and any error message. Remove private text and paths first.
+
+### Verification
+
+<details>
+<summary>Developer checks</summary>
 
 See the [speech quality suite](tests/quality/README.md) for hard sentences, long-form benchmarks, optional local transcription, and simulated audio-device failure.
 
@@ -213,15 +222,13 @@ cargo fmt --check
 cargo test --release --locked
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo build --release --locked
-tests/speech.sh target/release/vox
-tests/long-speech.sh target/release/vox
+tests/speech.sh target/release/voxly
+tests/long-speech.sh target/release/voxly
 ```
 
-The Rust suite needs no display, audio hardware or model download. The speech scripts use Python 3's standard library and the actual 31M model. They exercise stdin, WAV structure, signal level, duration at two speeds, invalid input and overwrite protection. The long check separates 252 words with enough whitespace to cross the old 128 KiB boundary, checks the end of the WAV and verifies rejection above 2 MiB. Each prints the temporary output directory for inspection.
+The Rust suite needs no display, audio hardware or model download. The speech scripts use Python 3's standard library and the actual 31M model. They exercise stdin, WAV structure, signal level, duration at two speeds, invalid input and overwrite protection.
 
-To check browser selection on macOS, open `tests/selection.html` locally in Comet or Chrome. Test both **Short sample** and **Long sample** (224,999 bytes). Once the page highlights the sample, press **Ctrl + Option + V** without switching windows. Pause and resume with **Ctrl + Option + Space**, then stop in the floating player. No Copy command is needed.
-
-For a Linux desktop smoke test, warm the model cache with the speech test first. `tests/desktop-x11.sh` uses Xvfb, xdotool, xclip, scrot, PulseAudio and the ALSA Pulse plugin. It checks that keyboard playback and selection bring up the player, stopping hides it, and the clipboard survives. Inspect `reader.png`, `paused.png` and `settings.png` in the printed directory for the draft, paused controls and compact layout. On the tested NixOS host:
+For selection, open `tests/selection.html` locally and try both samples with the global shortcut. For Linux, warm the model cache first, then run `tests/desktop-x11.sh` with Xvfb, xdotool, xclip, scrot, PulseAudio and its ALSA plugin.
 
 ```sh
 mkdir -p target/desktop
@@ -230,19 +237,8 @@ nix-shell -p xvfb-run xdotool scrot pulseaudio alsa-plugins xclip --run '
   for p in $buildInputs; do
     case $p in *alsa-plugins*) export ALSA_PLUGIN_DIR="$p/lib/alsa-lib" ;; esac
   done
-  tests/desktop-x11.sh ./result/bin/vox
+  tests/desktop-x11.sh ./result/bin/voxly
 '
 ```
 
-### Initial 0.1.0 validation
-
-| Environment | Checks performed |
-| --- | --- |
-| Both native builds | Locked release build, 31 Rust tests per platform, strict Clippy, real 31M model download and cached synthesis, WAV and negative CLI checks. The test sentence at 2× was half the normal duration on both platforms. |
-| Reader and player | Rune tests for paste, file drop, undo, preview isolation, export protection and playback levels. Native light and dark layouts on both platforms, including 600 × 530 and 780 × 650 on X11 and a large Retina window on macOS. |
-| macOS, Apple Silicon | Rustfmt and ShellCheck, plist and code signature checks, library linkage, ZIP extraction and signature verification, Launch Services startup, native UTF-8 import and 9.28-second WAV export, shortcut capture from a separate AppKit text view and the focused draft, HUD controls, background close and reopen. |
-| NixOS, x86-64 | Cargo shell and sandboxed `nix-build` with tests, repeated build with identical output path, isolated user-prefix installation and desktop entry validation. The packaged reader ran without the development shell's library path. |
-| X11, Xvfb | Read PRIMARY via global shortcut while preserving a different clipboard, pause via shortcut, resume and stop via IPC, HUD visibility, Voices page, D-Bus menu inspection and background reopen through the tray service. |
-| Wayland, headless Sway | PRIMARY and clipboard capture, pause and stop via IPC, floating player appearance and dismissal. The test session did not provide a working global shortcut portal, so this covered the fallback, not portal approval. |
-
-The final builds address earlier compiler, linker and packaging failures by pinning Rust, using the Apple SDK, syncing the locked Sonic dependency, building the locked AWS-LC sources and restoring Rune's relative shader and font paths for Nix. Linux GUI tests used a private PulseAudio null sink and software rendering, not physical speakers. Physical Linux playback, other distributions, gated voice output and public macOS distribution remain unverified. Windows is outside the target platforms.
+</details>
