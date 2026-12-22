@@ -8,7 +8,8 @@ in pkgs.rustPlatform.buildRustPackage {
   inherit (manifest) version;
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./scripts ./packaging ./assets ];
+    fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./scripts ./packaging ./assets
+      ./LICENSE ./THIRD_PARTY_NOTICES.md ./PRIVACY.md ];
   };
   cargoLock = {
     lockFile = ./Cargo.lock;
@@ -26,13 +27,15 @@ in pkgs.rustPlatform.buildRustPackage {
   # Use the same locked aws-lc sources as the standalone Cargo build.
   preBuild = ''unset AWS_LC_SYS_USE_SYSTEM'';
   postInstall = ''
-    id=dev.jmariasanchez.vox
+    id=dev.jmariasanchez.voxly
+    install -Dm644 -t "$out/share/doc/voxly" LICENSE THIRD_PARTY_NOTICES.md PRIVACY.md
     install -Dm644 packaging/$id.desktop "$out/share/applications/$id.desktop"
-    install -Dm644 assets/vox.svg "$out/share/icons/hicolor/scalable/apps/$id.svg"
-    install -Dm644 assets/vox-32.png "$out/share/icons/hicolor/32x32/apps/$id.png"
-    wrapProgram "$out/bin/vox" \
+    install -Dm644 assets/voxly.svg "$out/share/icons/hicolor/scalable/apps/$id.svg"
+    install -Dm644 assets/voxly-32.png "$out/share/icons/hicolor/32x32/apps/$id.png"
+    wrapProgram "$out/bin/voxly" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath deps.libraries}" \
       --prefix PATH : "${lib.makeBinPath deps.tools}"
   '';
   meta.mainProgram = manifest.name;
+  meta.license = lib.licenses.mit;
 }

@@ -485,7 +485,7 @@ mod tests {
         let text = "First sentence. A second one!\n\nAnd a third.";
         let script = crate::engine::Transcript::new(text, &Dictionary::default(), || false);
         assert_eq!(script.len(), 3);
-        if std::env::var_os("VOX_TEST_PHONON").is_none() {
+        if std::env::var_os("VOXLY_TEST_PHONON").is_none() {
             return Ok(());
         }
         let dir = tempfile::tempdir()?;
@@ -526,7 +526,7 @@ mod tests {
     #[test]
     fn seek_preserves_the_audio_suffix_across_speed_changes() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let real = std::env::var_os("VOX_TEST_PHONON").is_some();
+        let real = std::env::var_os("VOXLY_TEST_PHONON").is_some();
         let mut engine = Engine::default();
         let mut render = |name: &str, seek: Seek, speed: u16| -> Result<_> {
             let path = dir.path().join(name);

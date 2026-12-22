@@ -7,6 +7,8 @@ mod instance;
 mod platform;
 mod prepare;
 mod quality;
+mod storage;
+mod updates;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -21,7 +23,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "Vox: local speech for your desktop. Run without a command to open the reader."
+    about = "Voxly: local speech for your desktop. Run without a command to open the reader."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -45,10 +47,10 @@ enum Command {
         /// Playback speed as a percentage (50-250).
         #[arg(short, long, default_value_t = 100)]
         speed: u16,
-        /// Model ID from `vox models`.
+        /// Model ID from `voxly models`.
         #[arg(short, long, default_value = engine::MODELS[0].id)]
         model: String,
-        /// Voice name from `vox models`.
+        /// Voice name from `voxly models`.
         #[arg(short, long)]
         voice: Option<String>,
         /// Report time to first audio and total time as JSON on stderr.
@@ -90,14 +92,14 @@ fn main() -> Result<()> {
             let model = engine::MODELS
                 .iter()
                 .position(|m| m.id == model)
-                .context("Unknown model. See vox models")?;
+                .context("Unknown model. See voxly models")?;
             let voice = match voice {
                 None => 0,
                 Some(name) => engine::MODELS[model]
                     .voices
                     .iter()
                     .position(|v| v.eq_ignore_ascii_case(&name))
-                    .context("Unknown voice. See vox models")?,
+                    .context("Unknown voice. See voxly models")?,
             };
             let text = match (file, text) {
                 (Some(path), _) => documents::open(&path)?,
@@ -140,7 +142,7 @@ fn main() -> Result<()> {
                     "first_audio_ms": first.get(),
                     "synthesis_ms": start.elapsed().as_secs_f64() * 1000.,
                 });
-                eprintln!("VOX_METRICS {timing}");
+                eprintln!("VOXLY_METRICS {timing}");
             }
             eprintln!("{seconds:.2} s of audio");
         }
@@ -168,7 +170,7 @@ fn main() -> Result<()> {
                 Command::Quit => instance::Event::Quit,
                 _ => unreachable!(),
             };
-            instance::send(event).context("Start the Vox desktop app first")?;
+            instance::send(event).context("Start the Voxly desktop app first")?;
         }
         None => {
             if instance::send(instance::Event::Open).is_ok() {
@@ -178,7 +180,7 @@ fn main() -> Result<()> {
             anyhow::ensure!(
                 std::env::var_os("DISPLAY").is_some()
                     || std::env::var_os("WAYLAND_DISPLAY").is_some(),
-                "No desktop session. Use vox say -o speech.wav"
+                "No desktop session. Use voxly say -o speech.wav"
             );
             desktop::run()?;
         }

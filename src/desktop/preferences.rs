@@ -1,5 +1,5 @@
 use crate::engine::MODELS;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -28,6 +28,8 @@ pub(super) struct Preferences {
     pub voice: usize,
     pub speed: u16,
     pub hud: bool,
+    pub guide_dismissed: bool,
+    pub auto_updates: bool,
     pub clean: bool,
     pub appearance: Appearance,
     pub font_size: u8,
@@ -41,6 +43,8 @@ impl Default for Preferences {
             voice: 0,
             speed: 100,
             hud: true,
+            guide_dismissed: false,
+            auto_updates: false,
             clean: false,
             appearance: Appearance::System,
             font_size: 19,
@@ -50,11 +54,16 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    #[cfg(not(test))]
     fn path() -> Result<PathBuf> {
-        Ok(dirs::config_dir()
-            .context("No configuration directory")?
-            .join("vox")
-            .join("preferences.json"))
+        Ok(crate::storage::config()?.join("preferences.json"))
+    }
+    #[cfg(test)]
+    fn path() -> Result<PathBuf> {
+        thread_local! {
+            static CONFIG: tempfile::TempDir = tempfile::tempdir().unwrap();
+        }
+        Ok(CONFIG.with(|dir| dir.path().join("preferences.json")))
     }
     fn validate(mut self) -> Self {
         if self.model >= MODELS.len() {
@@ -68,7 +77,7 @@ impl Preferences {
         self
     }
     pub fn load() -> Result<Self> {
-        let path = Self::path()?;
+        let path = crate::storage::readable(&Self::path()?)?;
         if !path.try_exists()? {
             return Ok(Self::default());
         }

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Opt in: tests/quality/read-along-x11.sh /path/to/vox (Linux, default model cached).
+# Opt in: tests/quality/read-along-x11.sh /path/to/voxly (Linux, default model cached).
 set -euo pipefail
 [[ $# == 1 && -f $1 && -x $1 && $(uname -s) == Linux ]] || {
-    echo "Usage (Linux): $0 path/to/vox" >&2; exit 2
+    echo "Usage (Linux): $0 path/to/voxly" >&2; exit 2
 }
 for cmd in Xvfb xauth mcookie xdotool xclip scrot pulseaudio pactl timeout; do
     command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }
 done
-vox=$1
-work=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/vox-read-along.XXXXXXXX")
+voxly=$1
+work=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/voxly-read-along.XXXXXXXX")
 echo "Read-along artifacts: $work"
-unset DISPLAY WAYLAND_DISPLAY VOX_MODEL_DIR PULSE_SINK PULSE_SOURCE
-export XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$work" XDG_CONFIG_HOME="$work/config"
+unset DISPLAY WAYLAND_DISPLAY VOXLY_MODEL_DIR PULSE_SINK PULSE_SOURCE
+export XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$work" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus" XAUTHORITY="$work/auth"
 export PULSE_SERVER="unix:$work/native" PULSE_RUNTIME_PATH="$work/pulse"
 export ALSA_CONFIG_PATH="$work/alsa.conf" PULSE_CLIENTCONFIG="$work/client.conf"
@@ -44,15 +44,15 @@ read -r number < "$work/display"
 export DISPLAY=":$number"
 xauth add "$DISPLAY" . "$cookie"
 
-sink_ready() { timeout 3 pactl list short sinks 2>/dev/null | grep -qw vox_test; }
+sink_ready() { timeout 3 pactl list short sinks 2>/dev/null | grep -qw voxly_test; }
 start_pulse() {
     pulseaudio -n --daemonize=no --exit-idle-time=-1 \
-        -L 'module-null-sink sink_name=vox_test' \
+        -L 'module-null-sink sink_name=voxly_test' \
         -L "module-native-protocol-unix socket=$work/native auth-anonymous=1" \
         >>"$work/pulse.log" 2>&1 &
     until_ready sink_ready
 }
-hud() { xdotool search --onlyvisible --name '^Vox player$' >/dev/null; }
+hud() { xdotool search --onlyvisible --name '^Voxly player$' >/dev/null; }
 playing() { hud && timeout 3 pactl list short sink-inputs | grep -q .; }
 idle() {
     local inputs
@@ -81,9 +81,9 @@ evidence() {
     scrot "$work/$1.png"
 }
 start_pulse
-"$vox" >"$work/vox.log" 2>&1 &
+"$voxly" >"$work/voxly.log" 2>&1 &
 app=$!
-window=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --name '^Vox$')
+window=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --name '^Voxly$')
 xdotool windowsize "$window" 780 650
 until_ready idle
 
@@ -93,11 +93,11 @@ control v
 sleep .5
 control Return
 evidence 01-playing playing
-xdotool mousemove --window "$window" "${VOX_CLICK_X:-300}" "${VOX_CLICK_Y:-280}" click 1
+xdotool mousemove --window "$window" "${VOXLY_CLICK_X:-300}" "${VOXLY_CLICK_Y:-280}" click 1
 evidence 02-clicked playing
 sleep 8
 evidence 03-following playing
-"$vox" toggle
+"$voxly" toggle
 evidence 04-paused hud
 xdotool mousemove --window "$window" 300 280 click --repeat 8 5
 evidence 04a-browsing hud
@@ -107,34 +107,34 @@ control l
 evidence 05-draft-paused hud
 xdotool mousemove --window "$window" 300 280 click --repeat 6 5
 evidence 05a-draft-scrolled hud
-"$vox" toggle
+"$voxly" toggle
 evidence 06-resumed playing
-"$vox" stop
+"$voxly" stop
 evidence 07-stopped idle
 
 # Keep the second paragraph below the fold and visually distinct.
 first=$(printf 'Offshore buoy %s recorded the height and direction of each passing wave. ' {1..55})
 second=$(printf 'Lighthouse keeper %s reported clear skies over the harbor. ' {1..15})
 copy_text primary "$first"$'\n\n'"$second"
-"$vox" selection
+"$voxly" selection
 evidence 08-selection-private playing
 control l
 evidence 09-selection-visible playing
 control bracketright
 evidence 10-second-paragraph playing
-"$vox" stop
+"$voxly" stop
 until_ready idle
 
 long=$(printf 'the keeper watched the tide climb past marker %s, ' {1..16})
 copy_text primary "As the sun rose, ${long}and finally went home."
-"$vox" selection
+"$voxly" selection
 until_ready playing
 control l
 evidence 11-first-phrase playing
 sleep 15
 evidence 12-next-phrase playing
-"$vox" stop
+"$voxly" stop
 until_ready idle
-"$vox" quit
+"$voxly" quit
 wait "$app"
 echo 'Read-along scenario finished. Review the numbered screenshots.'

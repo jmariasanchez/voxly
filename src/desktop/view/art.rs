@@ -5,7 +5,7 @@ use std::f32::consts::{PI, TAU};
 macro_rules! glyphs {
     ($($name:ident : $path:literal),+ $(,)?) => {$(
         pub(super) static $name: Icon = Icon {
-            name: concat!("vox-", stringify!($name)), view: 24.,
+            name: concat!("voxly-", stringify!($name)), view: 24.,
             body: concat!(r#"<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d=""#, $path, r#""/>"#),
         };
     )+};
@@ -36,24 +36,24 @@ glyphs! {
 }
 
 pub(super) static PLAY: Icon = Icon {
-    name: "vox-play",
+    name: "voxly-play",
     view: 24.,
     body: r#"<path fill="currentColor" d="M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z"/>"#,
 };
 pub(super) static PAUSE: Icon = Icon {
-    name: "vox-pause",
+    name: "voxly-pause",
     view: 24.,
     body: r#"<path fill="currentColor" d="M5 4H10V20H5Z M14 4H19V20H14Z"/>"#,
 };
 pub(super) static STOP: Icon = Icon {
-    name: "vox-stop",
+    name: "voxly-stop",
     view: 24.,
     body: r#"<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/>"#,
 };
 pub(super) static LOGO: Icon = Icon {
-    name: "vox-logo",
+    name: "voxly-logo",
     view: 128.,
-    body: r#"<path d="M28 43V57 M46 51V77 M64 62V94 M82 34V74 M100 44V54" fill="none" stroke="currentColor" stroke-width="11" stroke-linecap="round"/>"#,
+    body: r#"<path d="M26 48v12m19-23v42m19-18v35m19-54v31m19-43v20" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round"/>"#,
 };
 
 // A family of phase-shifted traces, drawn at the current display scale.

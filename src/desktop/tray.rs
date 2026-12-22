@@ -3,7 +3,7 @@ use rune::{AppHandle, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
 
 fn icon() -> TrayIcon {
     let mut data = vec![0_u8; 32 * 32 * 4];
-    for (i, (top, end)) in [(9, 14), (11, 19), (14, 24), (7, 18), (9, 13)]
+    for (i, (top, end)) in [(11, 15), (8, 21), (15, 26), (9, 19), (6, 12)]
         .into_iter()
         .enumerate()
     {
@@ -22,18 +22,18 @@ fn icon() -> TrayIcon {
 }
 
 pub(super) fn create(app: AppHandle<State>) -> Result<Tray, rune::TrayError> {
-    let spec = TraySpec::new(super::APP_ID, "Vox", icon())
-        .tooltip("Vox")
+    let spec = TraySpec::new(super::APP_ID, "Voxly", icon())
+        .tooltip("Voxly")
         .menu_on_primary_click(true)
         .menu(vec![
-            TrayItem::action("open", "Open Vox"),
+            TrayItem::action("open", "Open Voxly"),
             TrayItem::Separator,
             TrayItem::action("selection", "Read selection"),
             TrayItem::action("clipboard", "Read clipboard"),
             TrayItem::action("toggle", "Pause or resume"),
             TrayItem::action("stop", "Stop"),
             TrayItem::Separator,
-            TrayItem::action("quit", "Quit Vox"),
+            TrayItem::action("quit", "Quit Voxly"),
         ]);
     Tray::new(spec, move |event| match event {
         TrayEvent::Activate { token } => match token {

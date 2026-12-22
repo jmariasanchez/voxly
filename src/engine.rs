@@ -83,12 +83,15 @@ fn check(cancelled: &impl Fn() -> bool) -> Result<()> {
 }
 
 fn default_dir() -> Option<PathBuf> {
-    Some(
-        dirs::cache_dir()?
-            .join("vox")
-            .join(MODELS[0].id)
-            .join(REVISION),
-    )
+    let root = dirs::cache_dir()?;
+    let path = |app: &str| root.join(app).join(MODELS[0].id).join(REVISION);
+    let new = path("voxly");
+    let old = path("vox");
+    Some(if !new.exists() && assets_present(&old) {
+        old
+    } else {
+        new
+    })
 }
 
 /// UI hint only. Loading still verifies every SHA-256 digest.
@@ -213,7 +216,7 @@ fn load(
     status: &mut impl FnMut(&str),
     cancelled: &impl Fn() -> bool,
 ) -> Result<Synth> {
-    fs::create_dir_all(dir).context("Cannot create Vox model cache")?;
+    fs::create_dir_all(dir).context("Cannot create Voxly model cache")?;
     status("Checking model files");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
@@ -583,15 +586,13 @@ impl Engine {
                 loaded.stream()
             }
         };
-        let multi_dir = std::env::var_os("VOX_MULTILINGUAL_DIR")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from);
+        let multi_dir = crate::storage::env("MULTILINGUAL_DIR").map(PathBuf::from);
         let mut status = |s: &str| progress(Message::Status(s));
         let slot = &mut self.synth[index];
         let synth = match slot {
             Some(synth) => synth,
             None if index == 1 => {
-                let dir = self.local.clone().or_else(|| std::env::var_os("VOX_MODEL_DIR").filter(|s| !s.is_empty()).map(PathBuf::from)).context("Choose the Phonon 4.5M folder in Voices or set VOX_MODEL_DIR (CC BY-NC 4.0)")?;
+                let dir = self.local.clone().or_else(|| crate::storage::env("MODEL_DIR").map(PathBuf::from)).context("Choose the Phonon 4.5M folder in Voices or set VOXLY_MODEL_DIR (CC BY-NC 4.0)")?;
                 slot.insert(load_local(&dir, &mut status, &cancelled)?)
             }
             None => {

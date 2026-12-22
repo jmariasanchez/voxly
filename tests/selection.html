@@ -1,20 +1,20 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>Vox sample selection</title>
+<title>Voxly sample selection</title>
 <style>
   body { font: 18px/1.5 system-ui; margin: 8vh auto; padding: 0 24px; max-width: 620px; }
   #test { font-size: 24px; }
   button { font: inherit; padding: 4px 12px; }
 </style>
-<h1>Vox selection test</h1>
+<h1>Voxly selection test</h1>
 <p><a href="#short">Short sample</a> · <a href="#long">Long sample (224,999 bytes)</a></p>
 <p id="test">Read this <strong>short sample</strong> in the browser. This selection is only for testing.</p>
 <p>Unselected text.</p>
 <ol>
   <li>In Chrome or Comet on macOS, wait for the sample to highlight.</li>
-  <li>Press <strong>Control+Option+V</strong>. Vox should read only the highlighted text.</li>
-  <li>Click <strong>Stop</strong> in the Vox player.</li>
+  <li>Press <strong>Control+Option+V</strong>. Voxly should read only the highlighted text.</li>
+  <li>Click <strong>Stop</strong> in the Voxly player.</li>
 </ol>
 <button type="button">Reselect sample</button>
 <script>
@@ -24,7 +24,7 @@
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    document.title = 'Vox sample selection ' + selection.toString().length;
+    document.title = 'Voxly sample selection ' + selection.toString().length;
   }
 
   if (location.hash === '#long') {

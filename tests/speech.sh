@@ -1,12 +1,12 @@
 #!/bin/sh
 set -eu
-[ "$#" -eq 1 ] || { echo "Usage: $0 path/to/vox" >&2; exit 2; }
-vox=$1
-dir=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/vox-speech.XXXXXXXX")
+[ "$#" -eq 1 ] || { echo "Usage: $0 path/to/voxly" >&2; exit 2; }
+voxly=$1
+dir=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/voxly-speech.XXXXXXXX")
 echo "Speech artifacts: $dir"
 text='The quick brown fox jumps over the lazy dog.'
 for speed in 100 200; do
-    printf '%s\n' "$text" | "$vox" say --speed "$speed" -o "$dir/$speed.wav"
+    printf '%s\n' "$text" | "$voxly" say --speed "$speed" -o "$dir/$speed.wav"
 done
 
 python3 - "$dir" <<'PY'
@@ -31,7 +31,7 @@ assert 0.35 < fast / normal < 0.7, (normal, fast)
 PY
 
 reject() {
-    if printf '%s\n' "$1" | "$vox" say -s "$2" -o "$3"; then
+    if printf '%s\n' "$1" | "$voxly" say -s "$2" -o "$3"; then
         echo "Unexpected success: speed=$2 output=$3" >&2
         exit 1
     fi

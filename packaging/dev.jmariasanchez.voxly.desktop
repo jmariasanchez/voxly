@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Voxly
+Comment=Read selected text aloud
+Exec=voxly
+Icon=dev.jmariasanchez.voxly
+Terminal=false
+Categories=Utility;Accessibility;

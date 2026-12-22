@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark local vox. JSONL cases: id, category, text, optional spoken reference.
+"""Benchmark local voxly. JSONL cases: id, category, text, optional spoken reference.
 
 Print per-case JSONL to stdout and summary JSON to stderr. --output retains
 WAVs and both reports in a new directory. Limits apply to individual cases.
@@ -35,7 +35,7 @@ def audio_metrics(path):
             count += len(samples)
             for x in samples:
                 squares += x * x
-                clipped += abs(x) >= 32767  # vox maps -1 to -32767
+                clipped += abs(x) >= 32767  # voxly maps -1 to -32767
                 silent += abs(x) <= 32
         if not count or count != wav.getnframes():
             raise ValueError('empty or truncated WAV')
@@ -143,8 +143,8 @@ def run(cmd, text, timeout, asr=False):
             out.seek(0)
             return out.read().decode()
         for line in reversed(log.splitlines()):
-            if line.startswith('VOX_METRICS '):
-                data = json.loads(line[12:])
+            if line.startswith('VOXLY_METRICS '):
+                data = json.loads(line.partition(' ')[2])
                 metrics = dict(peak_rss_mib=usage.ru_maxrss / (2**20 if sys.platform == 'darwin' else 1024))
                 for key in ('first_audio_ms', 'synthesis_ms'):
                     value = data[key]
@@ -152,7 +152,7 @@ def run(cmd, text, timeout, asr=False):
                         raise ValueError(f'invalid {key}')
                     metrics[key] = value
                 return metrics
-        raise ValueError('missing VOX_METRICS')
+        raise ValueError('missing VOXLY_METRICS')
 
 
 ASR_LIMITS = ('max_wer', 'max_skipped_words', 'max_repeated_words',
@@ -174,7 +174,7 @@ def benchmark(args, directory, report):
                 case = json.loads(line)
                 row.update(id=case['id'], category=case['category'])
                 wav = directory / f'{count:05}.wav'
-                cmd = [args.vox, 'say', '--metrics', '-o', wav]
+                cmd = [args.voxly, 'say', '--metrics', '-o', wav]
                 if args.model:
                     cmd.extend(['--model', args.model])
                 if args.voice:
@@ -219,7 +219,7 @@ def benchmark(args, directory, report):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('vox')
+    p.add_argument('voxly')
     p.add_argument('--cases', type=Path, required=True)
     p.add_argument('--limit', type=int)
     p.add_argument('--timeout', type=float, default=3600, help='seconds per subprocess')

@@ -41,7 +41,7 @@ fn listen(s: &State, p: Palette, model: usize, index: usize) -> El {
 
 pub(super) fn voices(s: &State, p: Palette, compact: bool) -> El {
     let local = s.prefs.local.is_some()
-        || std::env::var_os("VOX_MODEL_DIR").is_some_and(|path| !path.is_empty());
+        || crate::storage::env("MODEL_DIR").is_some_and(|path| !path.is_empty());
     let default = s.prefs.model == 0;
     let asset = if s.cached {
         "On device"
@@ -232,6 +232,31 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
         .child(setting("Appearance", choices))
         .child(setting("Reader text size", size))
         .child(setting("Floating player", switch))
+        .child(setting(
+            "Getting started tips",
+            p.target("toggle-guide", "Show tips in the empty reader")
+                .role("switch")
+                .checked(!s.prefs.guide_dismissed)
+                .fill(if s.prefs.guide_dismissed {
+                    p.wash
+                } else {
+                    p.tint
+                })
+                .child(label(
+                    if s.prefs.guide_dismissed {
+                        "Show tips"
+                    } else {
+                        "Hide tips"
+                    },
+                    13.,
+                    p.ink,
+                ))
+                .on_press(|s: &mut State| {
+                    s.prefs.guide_dismissed = !s.prefs.guide_dismissed;
+                    s.save();
+                }),
+        ))
+        .child(super::updates::controls(s, p))
         .child(rule(p))
         .child(typeface("Keyboard shortcuts", 16., 600., p.ink));
     let binding = |name: &str, keys: El| {
@@ -257,7 +282,7 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
     let column = || col().grow(1.).w(0.).gap(if compact { 2. } else { 5. });
     let mut playback = column();
     if s.shortcuts_unavailable {
-        panel = panel.child(label("Global shortcuts unavailable. Use the tray or bind vox selection and vox toggle in your desktop settings.",13.,p.muted).w_full().wrap());
+        panel = panel.child(label("Global shortcuts unavailable. Use the tray or bind voxly selection and voxly toggle in your desktop settings.",13.,p.muted).w_full().wrap());
     } else {
         playback = playback
             .child(binding("Read selection", shortcut(p, "V")))
@@ -276,6 +301,6 @@ pub(super) fn settings(s: &State, p: Palette, compact: bool) -> El {
         .child(command("Export WAV", "S"))
         .child(command("Settings", ","))
         .child(command("Close window", "W"))
-        .child(command("Quit Vox", "Q"));
+        .child(command("Quit Voxly", "Q"));
     panel.child(row().w_full().gap(32.).child(playback).child(files))
 }

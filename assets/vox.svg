@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
-  <title>Vox</title>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="#19191d"/>
-  <path d="M28 43V57 M46 51V77 M64 62V94 M82 34V74 M100 44V54"
-        fill="none" stroke="#ff7256" stroke-width="11" stroke-linecap="round"/>
-</svg>

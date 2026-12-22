@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <title>Voxly</title>
+  <defs>
+    <linearGradient id="night" x2="0" y2="1">
+      <stop stop-color="#303139"/><stop offset="1" stop-color="#121319"/>
+    </linearGradient>
+    <linearGradient id="voice" x1="0" x2="1" y1="1" y2="0">
+      <stop stop-color="#ff553e"/><stop offset=".55" stop-color="#ff795a"/><stop offset="1" stop-color="#ffc086"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="118" height="118" rx="29" fill="url(#night)"/>
+  <path d="M26 48v12m19-23v42m19-18v35m19-54v31m19-43v20" fill="none" stroke="url(#voice)" stroke-width="12" stroke-linecap="round"/>
+</svg>

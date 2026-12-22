@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Opt in: tests/quality/library-x11.sh /path/to/vox (Linux, default model cached).
+# Opt in: tests/quality/library-x11.sh /path/to/voxly (Linux, default model cached).
 set -euo pipefail
 [[ $# == 1 && -f $1 && -x $1 && $(uname -s) == Linux ]] || {
-    echo "Usage (Linux): $0 path/to/vox" >&2; exit 2
+    echo "Usage (Linux): $0 path/to/voxly" >&2; exit 2
 }
 for cmd in Xvfb xauth mcookie xdotool xclip scrot pulseaudio pactl timeout python3; do
     command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 2; }
 done
-vox=$1
-work=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/vox-library.XXXXXXXX")
+voxly=$1
+work=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/voxly-library.XXXXXXXX")
 echo "Library artifacts: $work"
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET VOX_MODEL_DIR PULSE_SINK PULSE_SOURCE
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET VOXLY_MODEL_DIR PULSE_SINK PULSE_SOURCE
 export XDG_SESSION_TYPE=x11 XDG_RUNTIME_DIR="$work" XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config"
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$work/no-bus" XAUTHORITY="$work/auth"
 export PULSE_SERVER="unix:$work/native" PULSE_RUNTIME_PATH="$work/pulse"
@@ -44,15 +44,15 @@ read -r number < "$work/display"
 export DISPLAY=":$number"
 xauth add "$DISPLAY" . "$cookie"
 
-sink_ready() { timeout 3 pactl list short sinks 2>/dev/null | grep -qw vox_test; }
+sink_ready() { timeout 3 pactl list short sinks 2>/dev/null | grep -qw voxly_test; }
 start_pulse() {
     pulseaudio -n --daemonize=no --exit-idle-time=-1 \
-        -L 'module-null-sink sink_name=vox_test' \
+        -L 'module-null-sink sink_name=voxly_test' \
         -L "module-native-protocol-unix socket=$work/native auth-anonymous=1" \
         >>"$work/pulse.log" 2>&1 &
     until_ready sink_ready
 }
-hud() { xdotool search --onlyvisible --name '^Vox player$' >/dev/null; }
+hud() { xdotool search --onlyvisible --name '^Voxly player$' >/dev/null; }
 playing() { hud && timeout 3 pactl list short sink-inputs | grep -q .; }
 idle() {
     local inputs
@@ -72,9 +72,9 @@ control() {
     timeout 5 xdotool windowfocus --sync "$window" key --clearmodifiers "ctrl+$1"
 }
 launch() {
-    "$vox" >>"$work/vox.log" 2>&1 &
+    "$voxly" >>"$work/voxly.log" 2>&1 &
     app=$!
-    window=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --name '^Vox$')
+    window=$(timeout 20 xdotool search --sync --onlyvisible --limit 1 --name '^Voxly$')
     until_ready idle
     sleep .5
 }
@@ -92,9 +92,9 @@ sleep 2
 until_ready playing
 control b
 sleep .5
-"$vox" stop
+"$voxly" stop
 until_ready idle
-shelf="$XDG_DATA_HOME/vox/shelf.json"
+shelf="$XDG_DATA_HOME/voxly/shelf.json"
 until_ready test -s "$shelf"
 python3 -I - "$shelf" "$work/clipboard.txt" <<'PY'
 import json, stat, sys
@@ -109,12 +109,12 @@ for position in (mark, item['resume']):
 PY
 cp "$shelf" "$work/before.json"
 copy_text primary "Private synthetic selection. $passage"
-"$vox" selection
+"$voxly" selection
 until_ready playing
 control b
 sleep .5
 cmp "$work/before.json" "$shelf"
-"$vox" stop
+"$voxly" stop
 until_ready idle
 quit
 cmp "$work/before.json" "$shelf"

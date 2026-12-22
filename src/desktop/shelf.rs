@@ -49,12 +49,12 @@ impl Shelf {
         Self::open(
             dirs::data_local_dir()
                 .context("No local data directory")?
-                .join("vox/shelf.json"),
+                .join("voxly/shelf.json"),
         )
     }
 
     fn open(path: PathBuf) -> Result<Self> {
-        let saved: Vec<Saved> = match File::open(&path) {
+        let saved: Vec<Saved> = match File::open(crate::storage::readable(&path)?) {
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             file => {
                 let mut bytes = Vec::new();

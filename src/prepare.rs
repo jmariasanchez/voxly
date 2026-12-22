@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    env,
     fs::File,
     io::{ErrorKind, Read},
     path::Path,
@@ -16,16 +15,19 @@ pub struct Dictionary(HashMap<String, String>);
 
 impl Dictionary {
     pub fn load() -> Result<Self> {
-        if let Some(value) = env::var_os("VOX_DICTIONARY").filter(|v| !v.is_empty()) {
+        if let Some(value) = crate::storage::env("DICTIONARY") {
             if let Some(json) = value.to_str().filter(|s| s.trim_start().starts_with('{')) {
-                return Self::parse(json.as_bytes()).context("Invalid VOX_DICTIONARY");
+                return Self::parse(json.as_bytes()).context("Invalid VOXLY_DICTIONARY");
             }
             return Self::read(Path::new(&value), false);
         }
-        let Some(dir) = dirs::config_dir() else {
+        let Ok(dir) = crate::storage::config() else {
             return Ok(Self::default());
         };
-        Self::read(&dir.join("vox/pronunciations.json"), true)
+        Self::read(
+            &crate::storage::readable(&dir.join("pronunciations.json"))?,
+            true,
+        )
     }
 
     fn read(path: &Path, optional: bool) -> Result<Self> {

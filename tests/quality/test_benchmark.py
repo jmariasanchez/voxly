@@ -44,14 +44,14 @@ class BenchmarkTest(unittest.TestCase):
         return path
 
     def test_runner(self):
-        vox = self.executable('vox', '''import sys, wave
+        voxly = self.executable('voxly', '''import sys, wave
 assert sys.stdin.read() == '42'
 assert sys.argv[1:4] == ['say', '--metrics', '-o']
 assert sys.argv[5:] == ['--model', 'm', '--voice', 'v']
 with wave.open(sys.argv[4], 'wb') as wav:
     wav.setparams((1, 2, 8000, 0, 'NONE', ''))
     wav.writeframes(bytes(16000))
-print('VOX_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}', file=sys.stderr)
+print('VOXLY_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}', file=sys.stderr)
 ''')
         asr = self.executable('asr', '''import sys, wave
 with wave.open(sys.argv[1]) as wav:
@@ -60,7 +60,7 @@ print('Forty three!')
 ''')
         cases = self.root / 'cases'
         cases.write_text('{"id":"a","category":"number","text":"42","reference":"forty two"}\n' * 2)
-        cmd = [sys.executable, benchmark.__file__, vox, '--cases', cases, '--limit', '1',
+        cmd = [sys.executable, benchmark.__file__, voxly, '--cases', cases, '--limit', '1',
                '--model', 'm', '--voice', 'v', '--max-rtf', '.5']
         ok = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
@@ -79,7 +79,7 @@ print('Forty three!')
         self.assertEqual(json.loads((out / 'summary.json').read_text())['failed'], 1)
 
     def test_missing_metrics_and_timeout(self):
-        with self.assertRaisesRegex(ValueError, 'missing VOX_METRICS'):
+        with self.assertRaisesRegex(ValueError, 'missing VOXLY_METRICS'):
             benchmark.run([sys.executable, '-c', 'pass'], '', 5)
         with self.assertRaisesRegex(ValueError, 'timed out'):
             benchmark.run([sys.executable, '-c', 'import time; time.sleep(5)'], '', .05)

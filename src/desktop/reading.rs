@@ -48,7 +48,7 @@ impl Drop for SyncStats {
     fn drop(&mut self) {
         if self.updates > 0 {
             eprintln!(
-                "VOX_SYNC updates={} mean_lag_ms={:.1} max_lag_ms={} max_step_ms={}",
+                "VOXLY_SYNC updates={} mean_lag_ms={:.1} max_lag_ms={} max_step_ms={}",
                 self.updates,
                 self.lag_ms as f64 / self.updates as f64,
                 self.max_lag_ms,
@@ -88,7 +88,7 @@ impl Book {
                 speed: req.speed,
             }],
             base: 0.,
-            sync: std::env::var_os("VOX_SYNC_METRICS")
+            sync: std::env::var_os("VOXLY_SYNC_METRICS")
                 .filter(|v| v == "1")
                 .map(|_| SyncStats::default()),
         }

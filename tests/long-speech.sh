@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
-[ "$#" -eq 1 ] || { echo "Usage: $0 path/to/vox" >&2; exit 2; }
-vox=$1
-dir=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/vox-long-speech.XXXXXXXX")
+[ "$#" -eq 1 ] || { echo "Usage: $0 path/to/voxly" >&2; exit 2; }
+voxly=$1
+dir=$(mktemp -d "${JCODE_SCRATCH_DIR:-${TMPDIR:-/tmp}}/voxly-long-speech.XXXXXXXX")
 echo "Speech artifacts: $dir"
 
 python3 - "$dir" <<'PY'
@@ -19,7 +19,7 @@ for name, size in [('long', 128 * 1024 + 1), ('oversized', 2 * 1024 * 1024 + 1)]
     (dir / f'{name}.txt').write_bytes((first + gap + last).encode('ascii'))
 PY
 
-"$vox" say --speed 100 -o "$dir/long.wav" < "$dir/long.txt"
+"$voxly" say --speed 100 -o "$dir/long.wav" < "$dir/long.txt"
 python3 - "$dir/long.wav" <<'PY'
 import struct, sys, wave
 
@@ -37,7 +37,7 @@ with wave.open(sys.argv[1], 'rb') as wav:
     assert rms > 100, rms
 PY
 
-if "$vox" say -o "$dir/oversized.wav" < "$dir/oversized.txt" 2> "$dir/error.txt"; then
+if "$voxly" say -o "$dir/oversized.wav" < "$dir/oversized.txt" 2> "$dir/error.txt"; then
     echo 'Unexpected success for input over 2 MiB' >&2
     exit 1
 fi

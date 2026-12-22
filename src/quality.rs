@@ -133,7 +133,7 @@ impl Workers {
         while Arc::strong_count(&self.0) > 3 {
             ensure!(
                 waiting.elapsed() < timeout.min(Duration::from_secs(5)),
-                "Previous speech workers have not stopped. Wait or restart Vox"
+                "Previous speech workers have not stopped. Wait or restart Voxly"
             );
             thread::sleep(Duration::from_millis(10));
             ensure!(!cancelled(), "Speech cancelled");
@@ -143,7 +143,7 @@ impl Workers {
         let consumer = Arc::new(());
         let live = Arc::downgrade(&consumer);
         thread::Builder::new()
-            .name("vox-speech".into())
+            .name("voxly-speech".into())
             .spawn(move || {
                 let _lease = lease;
                 let run = |attempt, emitted: &mut bool| -> Result<()> {

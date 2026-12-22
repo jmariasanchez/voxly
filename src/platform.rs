@@ -46,10 +46,15 @@ const TOGGLE: &str = "ctrl+alt+space";
 
 /// Rune owns both registrations for the app lifetime and batches Wayland consent.
 pub fn bind(app: rune::App<crate::desktop::State>) -> rune::App<crate::desktop::State> {
-    app.global_shortcut_named(SELECTION, "vox-selection", "Read selected text", |s, _| {
-        s.action(Action::Selection);
-    })
-    .global_shortcut_named(TOGGLE, "vox-toggle", "Pause or resume speech", |s, _| {
+    app.global_shortcut_named(
+        SELECTION,
+        "voxly-selection",
+        "Read selected text",
+        |s, _| {
+            s.action(Action::Selection);
+        },
+    )
+    .global_shortcut_named(TOGGLE, "voxly-toggle", "Pause or resume speech", |s, _| {
         s.action(Action::Toggle);
     })
 }

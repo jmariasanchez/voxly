@@ -23,7 +23,7 @@ class AlignmentTests(unittest.TestCase):
         self.assertEqual((r['insertions'], r['repeated_words']), (1, 0))
 
     def test_threshold_requires_asr(self):
-        with patch('sys.argv', ['bench', 'vox', '--cases', 'cases', '--max-skipped-words', '0']), \
+        with patch('sys.argv', ['bench', 'voxly', '--cases', 'cases', '--max-skipped-words', '0']), \
                 patch('sys.stderr'), self.assertRaises(SystemExit) as error:
             benchmark.main()
         self.assertEqual(error.exception.code, 2)

@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use objc2_app_kit::NSWorkspace;
 use std::{ffi::c_void, process::Command, ptr, thread, time::Duration};
 
-const NO_SELECTION: &str = "No readable selection. Select text and try again, or copy it and choose Read clipboard from the Vox menu bar icon.";
+const NO_SELECTION: &str = "No readable selection. Select text and try again, or copy it and choose Read clipboard from the Voxly menu bar icon.";
 
 type Ref = *const c_void;
 
@@ -153,7 +153,7 @@ pub(super) fn selection() -> Result<String> {
     unsafe {
         ensure!(
             AXIsProcessTrusted() != 0,
-            "Grant Accessibility access to Vox or its launching terminal in System Settings > Privacy & Security > Accessibility"
+            "Grant Accessibility access to Voxly or its launching terminal in System Settings > Privacy & Security > Accessibility"
         );
         let system = AXUIElementCreateSystemWide();
         ensure!(

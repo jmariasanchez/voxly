@@ -26,7 +26,7 @@ use std::{
 };
 
 const DOCUMENTS: &[&str] = &["txt", "md", "html", "htm", "pdf", "epub"];
-const APP_ID: &str = "dev.jmariasanchez.vox";
+const APP_ID: &str = "dev.jmariasanchez.voxly";
 const SAMPLE: &str = "Some words sound different when you hear them aloud.\n\nTry a paragraph from a book, a draft you’re working on, or a message you want to listen to while you make coffee.";
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -58,6 +58,7 @@ pub struct State {
     editor: TextEdit,
     window_focused: bool,
     prefs: Preferences,
+    updates: crate::updates::Status,
     voices: bool,
     settings: bool,
     dropping: bool,
@@ -82,6 +83,25 @@ pub struct State {
 }
 
 impl State {
+    fn check_updates(&mut self) {
+        use crate::updates::Status;
+        let Some(handle) = self.handle.clone() else {
+            return;
+        };
+        if matches!(self.updates, Status::Checking) {
+            return;
+        }
+        self.updates = Status::Checking;
+        std::thread::spawn(move || {
+            let status = match crate::updates::check() {
+                Ok(Some(version)) => Status::Available(version),
+                Ok(None) => Status::Current,
+                Err(_) => Status::Unavailable,
+            };
+            handle.update(move |s, _| s.updates = status);
+        });
+    }
+
     fn reset_message(&mut self) {
         self.cleared = false;
         self.error = false;
@@ -267,7 +287,7 @@ impl State {
             .is_none_or(|sender| sender.send(job).is_err())
         {
             return self.finish(Err(anyhow::anyhow!(
-                "Speech worker unavailable. Restart Vox."
+                "Speech worker unavailable. Restart Voxly."
             )));
         }
         self.update_hud();
@@ -393,7 +413,7 @@ impl State {
         }
         let options = FileDialogOptions {
             title: "Export speech".into(),
-            file_name: Some("Vox.wav".into()),
+            file_name: Some("Voxly.wav".into()),
             ..Default::default()
         }
         .filter("WAV audio", &["wav"]);
@@ -579,7 +599,7 @@ fn spec() -> AppSpec<State> {
             }
             s.shelf_tick()
         }),
-        ..AppSpec::new("Vox", (780., 650.), State::default, view::reader)
+        ..AppSpec::new("Voxly", (780., 650.), State::default, view::reader)
     }
 }
 
@@ -600,7 +620,7 @@ pub fn run() -> Result<()> {
         instance::Event::Action(action) => ipc.update(move |s, _| s.action(action)),
     })?;
     let hud = app.overlay(
-        OverlaySpec::new("Vox player", (292., 58.), view::hud)
+        OverlaySpec::new("Voxly player", (292., 58.), view::hud)
             .edge(ScreenEdge::Bottom)
             .margin(48.)
             .interactive(true),
@@ -628,6 +648,9 @@ pub fn run() -> Result<()> {
     match shelf::Shelf::load() {
         Ok(library) => state.shelf = library,
         Err(e) => state.problem(format!("Cannot open saved readings: {e}")),
+    }
+    if state.prefs.auto_updates {
+        state.check_updates();
     }
     let _tray = tray::create(handle).map_err(|err| eprintln!("Tray unavailable: {err}"));
     app.with_state(state).try_run().map_err(anyhow::Error::msg)

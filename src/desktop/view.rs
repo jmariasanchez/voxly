@@ -2,6 +2,7 @@ mod art;
 mod panels;
 mod shelf;
 mod transcript;
+mod updates;
 
 use super::*;
 use art::*;
@@ -250,7 +251,7 @@ fn header(s: &State, p: Palette) -> El {
                 .center_y()
                 .gap(3.)
                 .child(icon(&LOGO, 38.).color(p.action))
-                .child(typeface("Vox", 24., 700., p.ink)),
+                .child(typeface("Voxly", 24., 700., p.ink)),
         )
         .child(spacer())
         .child(tabs)
@@ -281,13 +282,68 @@ fn header(s: &State, p: Palette) -> El {
                 .child(
                     p.target("settings", "Settings")
                         .checked(s.settings)
-                        .help("Settings and shortcuts")
+                        .help(
+                            if matches!(s.updates, crate::updates::Status::Available(_)) {
+                                "Update available in Settings"
+                            } else {
+                                "Settings and shortcuts"
+                            },
+                        )
                         .size(36., 36.)
                         .px(0.)
-                        .fill(if s.settings { p.wash } else { p.base })
+                        .fill(
+                            if matches!(s.updates, crate::updates::Status::Available(_)) {
+                                p.tint
+                            } else if s.settings {
+                                p.wash
+                            } else {
+                                p.base
+                            },
+                        )
                         .child(icon(if s.settings { &CROSS } else { &SLIDERS }, 19.).color(p.ink))
                         .on_press(|s: &mut State| s.settings = !s.settings),
                 ),
+        )
+}
+
+fn guide(p: Palette) -> El {
+    let permission = if cfg!(target_os = "macos") {
+        "Only reading selections in other apps needs Accessibility access."
+    } else {
+        "Selection access is optional. You can always paste instead."
+    };
+    row()
+        .key("guide")
+        .center_y()
+        .gap(10.)
+        .px(12.)
+        .h(76.)
+        .radius(12.)
+        .fill(p.tint)
+        .child(
+            col()
+                .gap(3.)
+                .child(typeface(
+                    "Try sample, then choose Read aloud",
+                    14.,
+                    600.,
+                    p.ink,
+                ))
+                .child(label(
+                    "Default voice: one 65 MB download. Your text stays on this device.",
+                    13.,
+                    p.ink,
+                ))
+                .child(label(permission, 13., p.ink)),
+        )
+        .child(
+            p.target("dismiss-guide", "Dismiss getting started tips")
+                .px(7.)
+                .child(icon(&CROSS, 16.).color(p.ink))
+                .on_press(|s: &mut State| {
+                    s.prefs.guide_dismissed = true;
+                    s.save();
+                }),
         )
 }
 
@@ -399,7 +455,9 @@ fn editor(s: &State, p: Palette, compact: bool) -> El {
             .h_full()
             .center()
             .gap(if compact { 9. } else { 15. });
-        if !(compact && s.error) {
+        if !s.prefs.guide_dismissed && !s.error {
+            welcome = welcome.child(guide(p));
+        } else if !(compact && s.error) {
             welcome = welcome.child(ribbon(p.dark).w_full().max_w(550.).h(if compact {
                 74.
             } else {
@@ -683,14 +741,14 @@ fn footer(s: &State, p: Palette, compact: bool) -> El {
     if s.settings {
         return bar
             .child(label(
-                format!("Vox {}", env!("CARGO_PKG_VERSION")),
+                format!("Voxly {}", env!("CARGO_PKG_VERSION")),
                 12.,
                 p.muted,
             ))
             .child(spacer())
             .child(
-                p.target("quit", "Quit Vox")
-                    .child(label("Quit Vox", 13., p.ink))
+                p.target("quit", "Quit Voxly")
+                    .child(label("Quit Voxly", 13., p.ink))
                     .on_press(|_: &mut State, tx: &mut Tx| tx.quit()),
             );
     }
@@ -803,13 +861,53 @@ pub(super) fn reader(s: &State, cx: &mut Cx<State>) -> El {
     }
 }
 
+#[test]
+fn getting_started_is_optional_and_restorable() {
+    let prefs: Preferences = serde_json::from_str(r#"{"speed":110}"#).unwrap();
+    assert!(!prefs.auto_updates);
+    let mut ui = rune::Runtime::new(
+        State {
+            prefs,
+            ..State::default()
+        },
+        reader,
+        (600., 530.),
+        rune::Env {
+            system_dark: false,
+            scale: 1.,
+        },
+    );
+    ui.frame(0.);
+    assert!(ui.find("dismiss-guide").is_some());
+    for key in ["sample", "file", "paste", "paste-article", "text", "read"] {
+        assert!(ui.find(key).is_some(), "missing {key}");
+    }
+    ui.click("dismiss-guide");
+    ui.frame(0.016);
+    assert!(ui.find("guide").is_none());
+    assert!(Preferences::load().unwrap().guide_dismissed);
+    ui.click("settings");
+    ui.click("toggle-guide");
+    ui.click("settings");
+    ui.frame(0.016);
+    assert!(ui.find("dismiss-guide").is_some());
+    let restored = Preferences::load().unwrap();
+    assert!(!restored.guide_dismissed);
+    assert_eq!(restored.speed, 110);
+    ui.click("text");
+    ui.paste("My own words");
+    ui.frame(0.016);
+    assert_eq!(ui.state.editor.text, "My own words");
+    assert!(ui.find("guide").is_none());
+}
+
 pub(super) fn hud(h: &Hud, cx: &mut Cx<Hud>) -> El {
     let p = Palette::new(
         h.appearance.dark(cx.system_dark()),
         cx.system_increased_contrast(),
     );
     let paused = h.phase == Phase::Paused;
-    let mut open = p.target("open", "Open Vox").px(5.).h(40.).gap(11.);
+    let mut open = p.target("open", "Open Voxly").px(5.).h(40.).gap(11.);
     if h.phase == Phase::Preparing {
         open = open
             .child(icon(&LOGO, 29.).color(p.action))

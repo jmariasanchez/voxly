@@ -43,7 +43,7 @@ fn dir() -> Result<PathBuf> {
     Ok(dirs::runtime_dir()
         .or_else(dirs::cache_dir)
         .context("No runtime directory")?
-        .join("vox-ipc"))
+        .join("voxly-ipc"))
 }
 
 pub fn send(event: Event) -> Result<()> {
@@ -62,7 +62,7 @@ pub fn listen(receive: impl Fn(Event) + Send + 'static) -> Result<File> {
     let meta = dir.symlink_metadata()?;
     anyhow::ensure!(
         meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
-        "Vox IPC requires a private directory"
+        "Voxly IPC requires a private directory"
     );
     let lock = File::options()
         .create(true)
@@ -70,12 +70,12 @@ pub fn listen(receive: impl Fn(Event) + Send + 'static) -> Result<File> {
         .write(true)
         .open(dir.join("lock"))?;
     lock.try_lock()
-        .context("Another instance of Vox is starting")?;
+        .context("Another instance of Voxly is starting")?;
     let path = dir.join("control");
     if path.try_exists()? {
         anyhow::ensure!(
             path.symlink_metadata()?.file_type().is_socket(),
-            "Vox control path is not a socket"
+            "Voxly control path is not a socket"
         );
         fs::remove_file(&path)?;
     }
