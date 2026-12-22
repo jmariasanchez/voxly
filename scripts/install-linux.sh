@@ -18,11 +18,17 @@ case "$prefix" in
     *'%'*|*'"'*|*'$'*|*'`'*|*\\*|*'
 '*) echo 'Unsupported desktop entry path' >&2; exit 1 ;;
 esac
-[ -f "$bin" ] && [ -x "$bin" ] || { echo "Not executable: $bin" >&2; exit 1; }
+if [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
+    echo "Not executable: $bin" >&2
+    exit 1
+fi
 id=dev.jmariasanchez.voxly
 for file in "$root/packaging/$id.desktop" "$root/assets/voxly-32.png" "$root/assets/voxly.svg" \
     "$root/LICENSE" "$root/THIRD_PARTY_NOTICES.md" "$root/PRIVACY.md"; do
-    [ -r "$file" ] && [ -s "$file" ] || { echo "Missing package file: $file" >&2; exit 1; }
+    if [ ! -r "$file" ] || [ ! -s "$file" ]; then
+        echo "Missing package file: $file" >&2
+        exit 1
+    fi
 done
 apps=$prefix/share/applications
 docs=$prefix/share/doc/voxly

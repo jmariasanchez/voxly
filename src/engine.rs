@@ -82,21 +82,15 @@ fn check(cancelled: &impl Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
-fn default_dir() -> Option<PathBuf> {
+fn default_dirs() -> Option<(PathBuf, PathBuf)> {
     let root = dirs::cache_dir()?;
     let path = |app: &str| root.join(app).join(MODELS[0].id).join(REVISION);
-    let new = path("voxly");
-    let old = path("vox");
-    Some(if !new.exists() && assets_present(&old) {
-        old
-    } else {
-        new
-    })
+    Some((path("voxly"), path("vox")))
 }
 
 /// UI hint only. Loading still verifies every SHA-256 digest.
 pub fn default_cached() -> bool {
-    default_dir().is_some_and(|dir| assets_present(&dir))
+    default_dirs().is_some_and(|(dir, old)| assets_present(&dir) || assets_present(&old))
 }
 
 fn assets_present(dir: &Path) -> bool {
@@ -212,12 +206,22 @@ fn prepare<R: Read>(
 
 fn load(
     model: &Model,
-    dir: &Path,
     status: &mut impl FnMut(&str),
     cancelled: &impl Fn() -> bool,
 ) -> Result<Synth> {
-    fs::create_dir_all(dir).context("Cannot create Voxly model cache")?;
+    let (dir, old) = default_dirs().context("Cannot locate system cache")?;
     status("Checking model files");
+    // Reuse verified Vox weights, but only ever repair files in Voxly's own cache.
+    if !assets_present(&dir)
+        && assets_present(&old)
+        && ASSETS
+            .iter()
+            .all(|a| a.verified(&old, cancelled).unwrap_or(false))
+    {
+        return build(&old, false, status, cancelled);
+    }
+    check(cancelled)?;
+    fs::create_dir_all(&dir).context("Cannot create Voxly model cache")?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(10)))
@@ -226,7 +230,7 @@ fn load(
         .timeout_global(Some(Duration::from_secs(600)))
         .build()
         .into();
-    prepare(ASSETS, dir, status, cancelled, |asset| {
+    prepare(ASSETS, &dir, status, cancelled, |asset| {
         let url = format!(
             "https://huggingface.co/{}/resolve/{REVISION}/{}",
             model.id, asset.name
@@ -238,7 +242,7 @@ fn load(
         Ok(response.into_body().into_reader())
     })
     .with_context(|| format!("Cannot prepare {}", model.id))?;
-    build(dir, false, status, cancelled)
+    build(&dir, false, status, cancelled)
 }
 
 fn load_local(
@@ -595,10 +599,7 @@ impl Engine {
                 let dir = self.local.clone().or_else(|| crate::storage::env("MODEL_DIR").map(PathBuf::from)).context("Choose the Phonon 4.5M folder in Voices or set VOXLY_MODEL_DIR (CC BY-NC 4.0)")?;
                 slot.insert(load_local(&dir, &mut status, &cancelled)?)
             }
-            None => {
-                let dir = default_dir().context("Cannot locate system cache")?;
-                slot.insert(load(model, &dir, &mut status, &cancelled)?)
-            }
+            None => slot.insert(load(model, &mut status, &cancelled)?),
         };
         check(&cancelled)?;
         status("Generating speech");
