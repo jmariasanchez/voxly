@@ -102,3 +102,37 @@ fn epub_uses_spine_not_manifest_or_zip_order_and_limits_expansion() -> Result<()
     assert!(import(".epub", &compressed).is_err());
     Ok(())
 }
+
+#[test]
+fn epub_cannot_seek_into_appended_data() -> Result<()> {
+    let mut file = tempfile::Builder::new().suffix(".epub").tempfile()?;
+    file.write_all(&book("<p>Second</p>")?)?;
+    let len = file.as_file().metadata()?.len();
+    // Simulate the final ZIP record arriving after the metadata check.
+    let reader = File::open(file.path())?;
+    assert_eq!(
+        epub::extract(&reader, len - 22).unwrap_err().to_string(),
+        "Invalid EPUB archive"
+    );
+    file.as_file().set_len(MAX_FILE as u64 + 1)?;
+    assert_eq!(
+        open(file.path()).unwrap_err().to_string(),
+        "Document exceeds the import size limit"
+    );
+    Ok(())
+}
+
+#[test]
+fn epub_validates_chapter_text_before_html_extraction() -> Result<()> {
+    assert_eq!(
+        import(".EPUB", &book("\u{feff}<p>Second</p>")?)?,
+        "First\nChapter one\n\nSecond"
+    );
+    assert_eq!(
+        import(".epub", &book("<p>bad\0text</p>")?)
+            .unwrap_err()
+            .to_string(),
+        "Unexpected binary data"
+    );
+    Ok(())
+}

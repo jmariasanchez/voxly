@@ -1,7 +1,11 @@
 use super::{MAX_FILE, MAX_HTML, append, bounded, html, utf8};
 use anyhow::{Context, Result, ensure};
 use roxmltree::{Document, ParsingOptions};
-use std::{collections::HashMap, io::Cursor};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{BufReader, Read},
+};
 use zip::ZipArchive;
 
 fn xml(input: &str) -> Result<Document<'_>> {
@@ -36,8 +40,10 @@ fn resolve(package: &str, href: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
-pub(super) fn extract(data: &[u8]) -> Result<String> {
-    let mut book = ZipArchive::new(Cursor::new(data)).context("Invalid EPUB archive")?;
+pub(super) fn extract(file: &File, len: u64) -> Result<String> {
+    // Keep ZIP seeks within the checked extent even if the file grows.
+    let reader = BufReader::new(file.take(len));
+    let mut book = ZipArchive::new(reader).context("Invalid EPUB archive")?;
     ensure!(book.len() <= 16_384, "EPUB has too many files");
     ensure!(
         book.index_for_name("META-INF/encryption.xml").is_none(),
