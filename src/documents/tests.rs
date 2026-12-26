@@ -123,6 +123,22 @@ fn epub_cannot_seek_into_appended_data() -> Result<()> {
 }
 
 #[test]
+fn large_epub_skips_media_and_respects_the_checked_extent() -> Result<()> {
+    let mut zip = zip::ZipWriter::new_append(Cursor::new(book("<p>Second</p>")?))?;
+    zip.start_file(
+        "cover.jpg",
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )?;
+    zip.write_all(&vec![0; 1024 * 1024])?;
+    let bytes = zip.finish()?.into_inner();
+    let mut file = tempfile::Builder::new().suffix(".epub").tempfile()?;
+    file.write_all(&bytes)?;
+    assert_eq!(open(file.path())?, "First\nChapter one\n\nSecond");
+    assert!(epub::extract(&File::open(file.path())?, bytes.len() as u64 - 22).is_err());
+    Ok(())
+}
+
+#[test]
 fn epub_validates_chapter_text_before_html_extraction() -> Result<()> {
     assert_eq!(
         import(".EPUB", &book("\u{feff}<p>Second</p>")?)?,

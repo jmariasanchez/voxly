@@ -4,7 +4,7 @@ use roxmltree::{Document, ParsingOptions};
 use std::{
     collections::HashMap,
     fs::File,
-    io::{BufReader, Read},
+    io::{BufReader, Cursor, Read, Seek},
 };
 use zip::ZipArchive;
 
@@ -42,7 +42,15 @@ fn resolve(package: &str, href: &str) -> Result<String> {
 
 pub(super) fn extract(file: &File, len: u64) -> Result<String> {
     // Keep ZIP seeks within the checked extent even if the file grows.
-    let reader = BufReader::new(file.take(len));
+    let reader = file.take(len);
+    // Small books with many chapters cost more to seek through than to read once.
+    if len <= 1024 * 1024 {
+        return archive(Cursor::new(bounded(reader, len as usize)?));
+    }
+    archive(BufReader::new(reader))
+}
+
+fn archive(reader: impl Read + Seek) -> Result<String> {
     let mut book = ZipArchive::new(reader).context("Invalid EPUB archive")?;
     ensure!(book.len() <= 16_384, "EPUB has too many files");
     ensure!(
