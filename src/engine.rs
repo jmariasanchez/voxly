@@ -14,11 +14,11 @@ use ptts::{
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
 
@@ -131,7 +131,14 @@ impl Asset {
     fn verified(&self, dir: &Path, cancelled: &impl Fn() -> bool) -> Result<bool> {
         check(cancelled)?;
         match File::open(dir.join(self.name)) {
-            Ok(file) => self.verify(file, io::sink(), |_| {}, cancelled),
+            Ok(file) => {
+                let meta = file.metadata()?;
+                ensure!(meta.is_file(), "Expected a regular model file");
+                if meta.len() != self.bytes {
+                    return Ok(false);
+                }
+                self.verify(file, io::sink(), |_| {}, cancelled)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
@@ -154,6 +161,38 @@ impl Asset {
     }
 }
 
+// Coordinate independent CLI and desktop processes without leaving a lock file.
+// On filesystems without advisory locks, verified atomic replacement is still safe.
+fn download_lock(
+    dir: &Path,
+    status: &mut impl FnMut(&str),
+    cancelled: &impl Fn() -> bool,
+) -> Result<Option<File>> {
+    let Ok(lock) = File::open(dir) else {
+        return Ok(None);
+    };
+    let start = Instant::now();
+    let mut waiting = false;
+    loop {
+        check(cancelled)?;
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::Error(_)) => return Ok(None),
+            Err(TryLockError::WouldBlock) => {
+                if !waiting {
+                    status("Waiting for voice download");
+                    waiting = true;
+                }
+                ensure!(
+                    start.elapsed() < Duration::from_secs(600),
+                    "Voice download is still busy. Please retry"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
 fn prepare<R: Read>(
     assets: &[Asset],
     dir: &Path,
@@ -162,13 +201,24 @@ fn prepare<R: Read>(
     mut fetch: impl FnMut(&Asset) -> Result<R>,
 ) -> Result<()> {
     let mut pending = Vec::new();
+    let mut lock = None;
     for asset in assets {
-        if !asset
-            .verified(dir, cancelled)
-            .with_context(|| format!("Cannot check {}", asset.name))?
-        {
-            pending.push(asset);
+        let verified = || {
+            asset
+                .verified(dir, cancelled)
+                .with_context(|| format!("Cannot check {}", asset.name))
+        };
+        if verified()? {
+            continue;
         }
+        if lock.is_none() {
+            lock = download_lock(dir, status, cancelled)?;
+            // Another process may have published this file since our first check.
+            if lock.is_some() && verified()? {
+                continue;
+            }
+        }
+        pending.push(asset);
     }
     if pending.is_empty() {
         return Ok(());
@@ -877,6 +927,74 @@ mod tests {
         bytes: 3,
         sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     };
+
+    #[test]
+    fn non_file_cache_entry_fails_before_downloading() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir(dir.path().join(FILE.name))?;
+        let result = FILE.cache(dir.path(), &|| false, || -> Result<io::Empty> {
+            panic!("cannot replace a directory with the download")
+        });
+        assert!(result.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn waiting_reader_rechecks_the_digest_before_fetching() -> Result<()> {
+        for peer_bytes in [b"abc", b"bad"] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(FILE.name);
+            let peer = File::open(dir.path())?;
+            peer.try_lock()?;
+            let mut fetches = 0;
+            prepare(
+                &[FILE],
+                dir.path(),
+                &mut |s| {
+                    if s == "Waiting for voice download" {
+                        fs::write(&path, peer_bytes).unwrap();
+                        peer.unlock().unwrap();
+                    }
+                },
+                &|| false,
+                |_| {
+                    assert!(matches!(peer.try_lock(), Err(TryLockError::WouldBlock)));
+                    fetches += 1;
+                    Ok(&b"abc"[..])
+                },
+            )?;
+            assert_eq!(fetches, usize::from(peer_bytes != b"abc"));
+            assert_eq!(fs::read(path)?, b"abc");
+            peer.try_lock()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_cache_misses_wait_and_waiting_is_cancellable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let peer = File::open(dir.path())?;
+        peer.try_lock()?;
+        let stop = std::cell::Cell::new(false);
+        let error = prepare(
+            &[FILE],
+            dir.path(),
+            &mut |_| stop.set(true),
+            &|| stop.get(),
+            |_| -> Result<io::Empty> { panic!("unexpected download") },
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Speech cancelled");
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
+        fs::write(dir.path().join(FILE.name), b"abc")?;
+        prepare(
+            &[FILE],
+            dir.path(),
+            &mut |_| panic!("a verified cache should not wait"),
+            &|| false,
+            |_| -> Result<io::Empty> { panic!("unexpected download") },
+        )
+    }
 
     #[test]
     fn cache_hint_requires_every_expected_size_but_not_digest() -> Result<()> {

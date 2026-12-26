@@ -81,7 +81,7 @@ pub struct Cleaner<'a> {
 impl Cleaner<'_> {
     /// Clean one bounded passage. Leave numbers, dates and addresses to ptts.
     pub fn prepare(&mut self, input: &str) -> String {
-        let mut text = String::new();
+        let mut text = String::with_capacity(input.len() + 1);
         for line in input.lines().map(str::trim) {
             if let Some(marker) = self.fence {
                 if line == marker {
@@ -102,14 +102,26 @@ impl Cleaner<'_> {
             }
             text.push(' ');
         }
-        let text = text
-            .replace(['\u{ad}', '\u{feff}'], "")
-            .replace(|c: char| c.is_control() || c == '\u{200b}', " ");
-        let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut clean = String::with_capacity(text.len());
+        let mut pending_space = false;
+        for c in text.chars() {
+            if matches!(c, '\u{ad}' | '\u{feff}') {
+                continue;
+            }
+            if c.is_whitespace() || c.is_control() || c == '\u{200b}' {
+                pending_space = !clean.is_empty();
+                continue;
+            }
+            if pending_space {
+                clean.push(' ');
+                pending_space = false;
+            }
+            clean.push(c);
+        }
         if self.dictionary.0.is_empty() {
             return clean;
         }
-        let mut output = String::new();
+        let mut output = String::with_capacity(clean.len());
         let mut rest = clean.as_str();
         let mut budget = MAX_GROWTH;
         while !rest.is_empty() {
@@ -219,6 +231,17 @@ mod tests {
             ),
             "ML em ell ai AIM AI_2 éAI AI\u{301} (coffee) copy 👩‍💻"
         );
+    }
+
+    #[test]
+    fn removed_marks_neither_create_nor_erase_word_boundaries() {
+        let dict = Dictionary::parse(br#"{"AI":"spoken"}"#).unwrap();
+        assert_eq!(
+            dict.prepare("\u{200b}\u{ad}A\u{ad}I\u{a0}\u{feff}\0A\u{feff}I\u{200b}\u{ad}"),
+            "spoken spoken"
+        );
+        assert_eq!(dict.prepare("A\t\u{ad}\u{feff}\u{200b}I"), "A I");
+        assert_eq!(dict.prepare("\0\u{ad}\u{200b}\u{feff}"), "");
     }
 
     #[test]

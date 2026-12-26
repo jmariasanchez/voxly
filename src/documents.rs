@@ -59,10 +59,17 @@ pub fn open(path: &Path) -> Result<String> {
         meta.len() <= limit as u64,
         "Document exceeds the import size limit"
     );
+    if ext == "epub" {
+        let result = epub::extract(&file, meta.len());
+        ensure!(
+            file.metadata()?.len() <= limit as u64,
+            "Document exceeds the import size limit"
+        );
+        return checked(result?);
+    }
     let data = bounded(file, limit)?;
     checked(match ext.as_str() {
         "pdf" => pdf(data)?,
-        "epub" => epub::extract(&data)?,
         "html" | "htm" => return article(utf8(&data)?),
         _ => utf8(&data)?.to_owned(),
     })
