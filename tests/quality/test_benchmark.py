@@ -39,24 +39,32 @@ class BenchmarkTest(unittest.TestCase):
 
     def executable(self, name, source):
         path = self.root / name
-        path.write_text('#!/usr/bin/env python3\n' + source)
+        path.write_text('#!/bin/sh\nset -eu\nfixtures=${0%/*}\n' + source)
         path.chmod(0o700)
         return path
 
     def test_runner(self):
-        voxly = self.executable('voxly', '''import sys, wave
-assert sys.stdin.read() == '42'
-assert sys.argv[1:4] == ['say', '--metrics', '-o']
-assert sys.argv[5:] == ['--model', 'm', '--voice', 'v']
-with wave.open(sys.argv[4], 'wb') as wav:
-    wav.setparams((1, 2, 8000, 0, 'NONE', ''))
-    wav.writeframes(bytes(16000))
-print('VOXLY_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}', file=sys.stderr)
+        # Keep the subprocess boundary, but build the WAV only once in this process.
+        (self.root / 'input').write_text('42')
+        with wave.open(str(self.root / 'speech.wav'), 'wb') as wav:
+            wav.setparams((1, 2, 8000, 0, 'NONE', ''))
+            wav.writeframes(bytes(16000))
+        voxly = self.executable('voxly', '''
+[ "$#" -eq 8 ]
+[ "$1" = say ]
+[ "$2" = --metrics ]
+[ "$3" = -o ]
+[ "$5" = --model ]
+[ "$6" = m ]
+[ "$7" = --voice ]
+[ "$8" = v ]
+cmp "$fixtures/input" -
+cp "$fixtures/speech.wav" "$4"
+echo 'VOXLY_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}' >&2
 ''')
-        asr = self.executable('asr', '''import sys, wave
-with wave.open(sys.argv[1]) as wav:
-    assert wav.getnframes() == 8000
-print('Forty three!')
+        asr = self.executable('asr', '''
+cmp "$fixtures/speech.wav" "$1"
+echo 'Forty three!'
 ''')
         cases = self.root / 'cases'
         cases.write_text('{"id":"a","category":"number","text":"42","reference":"forty two"}\n' * 2)
@@ -80,9 +88,9 @@ print('Forty three!')
 
     def test_missing_metrics_and_timeout(self):
         with self.assertRaisesRegex(ValueError, 'missing VOXLY_METRICS'):
-            benchmark.run([sys.executable, '-c', 'pass'], '', 5)
+            benchmark.run(['true'], '', 5)
         with self.assertRaisesRegex(ValueError, 'timed out'):
-            benchmark.run([sys.executable, '-c', 'import time; time.sleep(5)'], '', .05)
+            benchmark.run(['sleep', '5'], '', .05)
 
 
 if __name__ == '__main__':
