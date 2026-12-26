@@ -1,11 +1,14 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import struct
-import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
 import benchmark
@@ -39,50 +42,63 @@ class BenchmarkTest(unittest.TestCase):
 
     def executable(self, name, source):
         path = self.root / name
-        path.write_text('#!/usr/bin/env python3\n' + source)
+        path.write_text('#!/bin/sh\nset -eu\nfixtures=${0%/*}\n' + source)
         path.chmod(0o700)
         return path
 
+    def run_cli(self, expected_exit, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        argv = [benchmark.__file__, *map(str, args)]
+        with patch.object(sys, 'argv', argv), redirect_stdout(stdout), redirect_stderr(stderr), \
+                self.assertRaises(SystemExit) as exit_status:
+            runpy.run_path(benchmark.__file__, run_name='__main__')
+        self.assertEqual(exit_status.exception.code, expected_exit, stdout.getvalue() + stderr.getvalue())
+        return stdout.getvalue(), stderr.getvalue()
+
     def test_runner(self):
-        voxly = self.executable('voxly', '''import sys, wave
-assert sys.stdin.read() == '42'
-assert sys.argv[1:4] == ['say', '--metrics', '-o']
-assert sys.argv[5:] == ['--model', 'm', '--voice', 'v']
-with wave.open(sys.argv[4], 'wb') as wav:
-    wav.setparams((1, 2, 8000, 0, 'NONE', ''))
-    wav.writeframes(bytes(16000))
-print('VOXLY_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}', file=sys.stderr)
+        # Keep the subprocess boundary, but build the WAV only once in this process.
+        (self.root / 'input').write_text('42')
+        with wave.open(str(self.root / 'speech.wav'), 'wb') as wav:
+            wav.setparams((1, 2, 8000, 0, 'NONE', ''))
+            wav.writeframes(bytes(16000))
+        voxly = self.executable('voxly', '''
+[ "$#" -eq 8 ]
+[ "$1" = say ]
+[ "$2" = --metrics ]
+[ "$3" = -o ]
+[ "$5" = --model ]
+[ "$6" = m ]
+[ "$7" = --voice ]
+[ "$8" = v ]
+cmp "$fixtures/input" -
+cp "$fixtures/speech.wav" "$4"
+echo 'VOXLY_METRICS {"first_audio_ms":12.5,"synthesis_ms":500}' >&2
 ''')
-        asr = self.executable('asr', '''import sys, wave
-with wave.open(sys.argv[1]) as wav:
-    assert wav.getnframes() == 8000
-print('Forty three!')
+        asr = self.executable('asr', '''
+cmp "$fixtures/speech.wav" "$1"
+echo 'Forty three!'
 ''')
         cases = self.root / 'cases'
         cases.write_text('{"id":"a","category":"number","text":"42","reference":"forty two"}\n' * 2)
-        cmd = [sys.executable, benchmark.__file__, voxly, '--cases', cases, '--limit', '1',
-               '--model', 'm', '--voice', 'v', '--max-rtf', '.5']
-        ok = subprocess.run(cmd, capture_output=True, text=True)
-        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        row = json.loads(ok.stdout)
+        args = [voxly, '--cases', cases, '--limit', '1', '--model', 'm', '--voice', 'v', '--max-rtf', '.5']
+        stdout, _ = self.run_cli(0, *args)
+        row = json.loads(stdout)
         self.assertNotIn('wer', row)
         self.assertGreater(row['peak_rss_mib'], 0)
         self.assertEqual(row['rtf'], .5)
         self.assertEqual(row['first_audio_ms'], 12.5)
         out = self.root / 'out'
-        bad = subprocess.run(cmd + ['--asr', asr, '--max-wer', '.2', '--output', out],
-                             capture_output=True, text=True)
-        self.assertEqual(bad.returncode, 1, bad.stderr)
-        self.assertEqual(json.loads(bad.stdout)['failures'], ['max_wer'])
-        self.assertEqual(json.loads(bad.stderr)['corpus_wer'], .5)
-        self.assertEqual((out / 'results.jsonl').read_text(), bad.stdout)
+        stdout, stderr = self.run_cli(1, *args, '--asr', asr, '--max-wer', '.2', '--output', out)
+        self.assertEqual(json.loads(stdout)['failures'], ['max_wer'])
+        self.assertEqual(json.loads(stderr)['corpus_wer'], .5)
+        self.assertEqual((out / 'results.jsonl').read_text(), stdout)
         self.assertEqual(json.loads((out / 'summary.json').read_text())['failed'], 1)
 
     def test_missing_metrics_and_timeout(self):
         with self.assertRaisesRegex(ValueError, 'missing VOXLY_METRICS'):
-            benchmark.run([sys.executable, '-c', 'pass'], '', 5)
+            benchmark.run(['true'], '', 5)
         with self.assertRaisesRegex(ValueError, 'timed out'):
-            benchmark.run([sys.executable, '-c', 'import time; time.sleep(5)'], '', .05)
+            benchmark.run(['sleep', '5'], '', .05)
 
 
 if __name__ == '__main__':

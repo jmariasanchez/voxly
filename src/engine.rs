@@ -779,6 +779,17 @@ fn speak_part(
 }
 
 #[cfg(test)]
+fn assert_passages(text: &str) {
+    let mut offset = 0;
+    for piece in passages(text) {
+        assert!((1..=WINDOW).contains(&piece.len()));
+        assert_eq!(piece, &text[offset..offset + piece.len()]);
+        offset += piece.len();
+    }
+    assert_eq!(offset, text.len());
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -858,8 +869,7 @@ mod tests {
             "界🎧".repeat(40000),
             " ".repeat(crate::audio::MAX_BYTES),
         ] {
-            assert!(passages(&text).all(|s| !s.is_empty() && s.len() <= WINDOW));
-            assert_eq!(passages(&text).collect::<String>(), text);
+            assert_passages(&text);
         }
         assert_eq!(passages("").next(), None);
     }
@@ -935,18 +945,23 @@ mod tests {
 
     #[test]
     fn repeated_percentages_and_invalid_completion_are_silent() -> Result<()> {
+        struct OneByteAtATime;
+        impl Read for OneByteAtATime {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                (&[0][..]).read(buf)
+            }
+        }
+
         let dir = tempfile::tempdir()?;
-        let asset = Asset {
-            bytes: 10_000_000,
-            ..FILE
-        };
+        // Two reads per percent, independent of the verifier's buffer size.
+        let asset = Asset { bytes: 200, ..FILE };
         let mut messages = Vec::new();
         let result = prepare(
             &[asset],
             dir.path(),
             &mut |s| messages.push(s.to_owned()),
             &|| false,
-            |_| Ok(io::repeat(0).take(10_000_000)),
+            |asset| Ok(OneByteAtATime.take(asset.bytes)),
         );
         assert!(result.is_err());
         let expected: Vec<_> = (0..100)
@@ -1033,12 +1048,6 @@ mod properties {
         ]));
         let tail = tc.draw(gs::text().max_size(128));
         let text = format!("{}{separator}{tail}", "x".repeat(head)).repeat(3);
-        let mut offset = 0;
-        for piece in passages(&text) {
-            assert!((1..=WINDOW).contains(&piece.len()));
-            assert_eq!(piece, &text[offset..offset + piece.len()]);
-            offset += piece.len();
-        }
-        assert_eq!(offset, text.len());
+        assert_passages(&text);
     }
 }
