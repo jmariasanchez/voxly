@@ -8,18 +8,24 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: verify-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   verify:
-    strategy:
+    strategy: &platforms
       fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Linux dependencies
+      - &linux-dependencies
+        name: Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -29,16 +35,37 @@ jobs:
         if: runner.os == 'Linux'
         run: shellcheck scripts/*.sh tests/*.sh tests/*/*.sh
       - run: python3 -m unittest discover -s tests/quality
-      - run: rustup show active-toolchain
+      - &toolchain
+        run: rustup show active-toolchain
       - run: cargo fmt --check
+      # rust-cache separates jobs and toolchains. Keep tagged builds cache-free.
+      - &rust-cache
+        name: Cache Rust dependencies
+        if: github.ref_type != 'tag'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.os }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
       - run: cargo test --release --locked
       - run: cargo clippy --release --locked --all-targets -- -D warnings
+
+  # Dev dependencies change the feature graph, so the standalone build recompiles
+  # heavy crates even after cargo test. Build and smoke-test it independently.
+  package:
+    strategy: *platforms
+    runs-on: ${{ matrix.os }}
+    steps:
+      - *checkout
+      - *linux-dependencies
+      - *toolchain
+      - *rust-cache
       - run: cargo build --release --locked
       - name: Verify ad hoc app (CI only)
         if: runner.os == 'macOS'
         run: |
-          scripts/package-macos.sh target/release/voxly target/release/Voxly.app
-          codesign --verify --deep --strict target/release/Voxly.app
+          scripts/package-macos.sh target/release/voxly "$RUNNER_TEMP/Voxly.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Voxly.app"
       - name: Package Linux archive
         if: runner.os == 'Linux'
         run: |
